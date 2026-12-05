@@ -52,6 +52,33 @@ internal class VoiceRateBridge24 {
         return output
     }
 
+    private val wideHistory = DoubleArray(TAPS / 2)
+    private var wideIndex = 0
+    private val wideOutput = DoubleArray(INPUT_FRAME)
+
+    // Polyphase equivalent of zero insertion and the SAME 96-tap FIR.
+    // Compute only the non-zero terms. No intermediate PCM16 saturation.
+    // One bridge instance uses either this path (MIDI) or the legacy PCM path.
+    fun upsampleWide(input: DoubleArray): DoubleArray {
+        require(input.size == ENGINE_FRAME)
+        for (i in input.indices) {
+            wideHistory[wideIndex] = input[i]
+            var even = 0.0
+            var odd = 0.0
+            var cursor = wideIndex
+            for (tap in 0 until TAPS step 2) {
+                val x = wideHistory[cursor]
+                even += 2.0 * lowPass[tap] * x
+                odd += 2.0 * lowPass[tap + 1] * x
+                if (--cursor < 0) cursor = wideHistory.lastIndex
+            }
+            wideOutput[i * 2] = even
+            wideOutput[i * 2 + 1] = odd
+            if (++wideIndex == wideHistory.size) wideIndex = 0
+        }
+        return wideOutput
+    }
+
     fun upsample(input: ShortArray): ShortArray {
         require(input.size == ENGINE_FRAME)
         val output = ShortArray(INPUT_FRAME)

@@ -6,6 +6,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.AudioTimestamp
 import android.util.Log
 import kotlin.math.PI
 import kotlin.math.sin
@@ -23,6 +24,7 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
     private var expiresAtNs = 0L
     private var scoreSynth: ScoreToneSynth? = null
     @Volatile private var scoreBeat = 0
+    @Volatile private var scorePosition = 0.0
 
     fun startScore(notes: List<ScoreNote>, bpm: Int, startBeat: Int = 0) {
         val synth = ScoreToneSynth(notes, bpm, initialBeat = startBeat)
@@ -30,6 +32,7 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
             if (closed) return
             requestedHz = null
             scoreBeat = startBeat
+            scorePosition = startBeat.toDouble()
             scoreSynth = synth
             lock.notifyAll()
         }
@@ -44,6 +47,7 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
     }
 
     fun currentScoreBeat(): Int = scoreBeat
+    fun currentScorePosition(): Double = scorePosition
     private val appContext = context.applicationContext
     private val worker = Thread({ audioLoop() }, "utamaru-note-preview").apply {
         isDaemon = true
@@ -115,13 +119,61 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
             val weights = DoubleArray(10)
             // Start once and output silence between previews to avoid clicks on low notes.
             output.play()
+            // AudioTrack stays alive between previews. Count every submitted frame,
+            // including idle silence, so a new score has an exact track-frame origin.
+            var writtenFrames = 0L
+            var activeScore: ScoreToneSynth? = null
+            var scoreStartFrame = 0L
+            var scoreStartSample = 0L
+            var lastPresentedFrame = 0L
+            val timestamp = AudioTimestamp()
+
+            fun writeBlock() {
+                var offset = 0
+                while (offset < pcm.size && !closed) {
+                    val wrote = output.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_BLOCKING)
+                    if (wrote < 0) throw IllegalStateException("AudioTrack write failed: $wrote")
+                    if (wrote == 0) continue
+                    offset += wrote
+                    writtenFrames += wrote // Mono PCM16: one short per frame.
+                }
+            }
+
             while (!closed) {
                 val score = synchronized(lock) { scoreSynth }
+                if (score !== activeScore) {
+                    activeScore = score
+                    scoreStartFrame = writtenFrames
+                    scoreStartSample = score?.sampleCount ?: 0L
+                }
                 if (score != null) {
                     score.render(pcm)
-                    scoreBeat = score.currentBeat
-                    val wrote = output.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                    if (wrote < 0) throw IllegalStateException("AudioTrack score write failed: $wrote")
+                    writeBlock()
+                    // A rendered/written frame may still be in the output queue.
+                    // Prefer the hardware presentation timestamp; use the playback
+                    // head when a timestamp is not yet available on this device.
+                    val hasTimestamp = output.getTimestamp(timestamp)
+                    val now = System.nanoTime()
+                    val presented = ScorePlaybackClock.presentedFrame(
+                        writtenFrames, lastPresentedFrame,
+                        output.playbackHeadPosition.toLong(),
+                        if (hasTimestamp) timestamp.framePosition else null,
+                        if (hasTimestamp) timestamp.nanoTime else null,
+                        now, sampleRate
+                    )
+                    lastPresentedFrame = presented
+                    val elapsed = (presented - scoreStartFrame).coerceAtLeast(0L)
+                    // A stop/seek can replace the synth during a blocking write.
+                    // Never publish the old score's position into the new session.
+                    synchronized(lock) {
+                        if (scoreSynth === score) {
+                            if (elapsed > 0L) {
+                                val audibleSample = scoreStartSample + elapsed
+                                scoreBeat = score.beatAt(audibleSample)
+                                scorePosition = score.positionAtSample(audibleSample)
+                            }
+                        }
+                    }
                     continue
                 }
                 val hz = synchronized(lock) {
@@ -163,8 +215,7 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
                             .coerceIn(-32768, 32767).toShort()
                     }
                 }
-                val written = output.write(pcm, 0, pcm.size, AudioTrack.WRITE_BLOCKING)
-                if (written < 0) throw IllegalStateException("AudioTrack write failed: $written")
+                writeBlock()
             }
         } catch (e: Exception) {
             if (!closed) Log.w("UtaMaru", "Note preview unavailable", e)

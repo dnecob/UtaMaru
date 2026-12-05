@@ -173,7 +173,7 @@ Java_org_example_voicepitchlooper_PitchEngine24Native_nativeProcess24V2(
     if (!engine || !input || !output || env->GetArrayLength(input) != kFrame ||
         env->GetArrayLength(output) != kFrame) return -1;
     if (!std::isfinite(ratio)) ratio = 1.0;
-    ratio = std::clamp(double(ratio), 0.3, 10.0);
+    ratio = std::clamp(double(ratio), 0.1, 15.0);
     std::array<jshort, kFrame> raw{};
     std::array<float, kFrame> in{}, out{};
     env->GetShortArrayRegion(input, 0, kFrame, raw.data());

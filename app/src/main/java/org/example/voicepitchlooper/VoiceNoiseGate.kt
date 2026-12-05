@@ -87,6 +87,22 @@ class VoiceNoiseGate(
 
     fun process(output: ShortArray, length: Int, voiceDetected: Boolean) {
         require(length in 0..output.size)
+        applyGain(length, voiceDetected) { i, g ->
+            output[i] = (output[i].toInt() * g).roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    internal fun process(output: DoubleArray, length: Int, voiceDetected: Boolean,
+                         levelReference: DoubleArray? = null) {
+        require(length in 0..output.size && (levelReference == null || length <= levelReference.size))
+        // Advance the gate once; the reference and output receive identical gains.
+        applyGain(length, voiceDetected) { i, g ->
+            output[i] *= g
+            if (levelReference != null) levelReference[i] *= g
+        }
+    }
+
+    private inline fun applyGain(length: Int, voiceDetected: Boolean, scale: (Int, Double) -> Unit) {
         // Raw-mic and Standard defaults keep their verified gate behaviour.
         if (delayedActivity == null && voiceDetected) holdRemaining = holdSamples
         for (i in 0 until length) {
@@ -104,8 +120,7 @@ class VoiceNoiseGate(
             val target = if (open) 1.0 else 0.0
             val coeff = if (open) 0.012 else releaseCoefficient
             gain += (target - gain) * coeff
-            output[i] = (output[i].toInt() * gain).roundToInt()
-                .coerceIn(-32768, 32767).toShort()
+            scale(i, gain)
         }
     }
 }

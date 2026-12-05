@@ -44,3 +44,11 @@ google-services.json
 .gradle-bootstrap/
 out/
 output-metadata.json
+
+# Signing credentials
+/gradle.properties
+/app/gradle.properties
+keystore.properties
+signing.properties
+*.p12
+*.pfx

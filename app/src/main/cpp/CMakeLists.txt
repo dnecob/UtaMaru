@@ -50,3 +50,7 @@ target_include_directories(utamaru_pitch24_variants PRIVATE
     "${RUBBERBAND_SOURCE}" "${SIGNALSMITH_SOURCE}" "${THIRD_PARTY}")
 find_library(android_log log)
 target_link_libraries(utamaru_pitch24_variants PRIVATE ${android_log})
+
+# Independent CPU scheduling JNI library: no changes to the DSP engine.
+add_library(utamaru_cpu_affinity SHARED dsp_cpu_affinity.cpp)
+target_compile_features(utamaru_cpu_affinity PRIVATE cxx_std_17)

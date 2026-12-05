@@ -12,7 +12,7 @@ import kotlin.math.sin
 class CountInClickSynth(val bpm: Int, val sampleRate: Int = 48_000) {
     companion object { const val COUNT_IN_BEATS = 8 }
 
-    init { require(bpm in 60..500 && sampleRate > 0) }
+    init { require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && sampleRate > 0) }
 
     val beatStarts: IntArray = IntArray(COUNT_IN_BEATS) { beat ->
         (beat * sampleRate.toDouble() * 60.0 / bpm).roundToInt()

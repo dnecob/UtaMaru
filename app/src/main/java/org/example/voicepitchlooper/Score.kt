@@ -2,30 +2,36 @@ package org.example.voicepitchlooper
 
 import kotlin.math.pow
 
-/** One character position (or one pitch token such as C#4) is exactly one beat.
+/** One character position (or one pitch token such as C#4) is exactly one sixteenth-note slot.
  *
- * Example notation: D3A3F# GB3G3G — one ASCII space is one rest.
- * Write adjacent pitch tokens without separators: C3D3 E3 is four beats.
+ * Example notation: D3A3F# GB3G3GF#4E4D4 A3B3C#4D4 — one ASCII space is one sixteenth-note rest.
+ * Write adjacent pitch tokens without separators: C3D3 E3 is four sixteenth notes.
  * Older '_' / '.' / '-' rests are still accepted on input.
  */
 data class ScoreNote(val label: String, val frequency: Double?)
 
 object ScoreParser {
     /** Single source of truth for the maximum score size: 1,024 complete 4/4 bars. */
-    const val MAX_BEATS = 4_096
+    const val SLOTS_PER_QUARTER = 4
+    const val SLOTS_PER_BAR = 16
+    const val MAX_BEATS = 16_384 // 1024 bars; legacy name denotes slots
+    const val MIN_BPM = 10
+    const val DEFAULT_BPM = 80
+    const val DEFAULT_SCORE = "D3A3F# GB3G3GF#4E4D4 A3B3C#4D4"
+    const val MAX_BPM = 200
 
-    /** New input format: each literal space means exactly one silent beat. */
+    /** New input format: each literal space means exactly one silent sixteenth-note slot. */
     fun parse(input: String): List<ScoreNote> = parseImpl(input, legacyWhitespace = false)
 
     /**
-     * Keep 4/4 score boundaries complete, even when a pasted phrase ends on beat 1-3.
+     * Keep 4/4 score boundaries complete, even when a pasted phrase ends inside a bar.
      * Padding is deliberately separate from parse(): setPitch() and other callers
-     * still need to parse an individual note without turning it into four beats.
-     * The returned trailing rests are real beats during playback and in the editor.
+     * still need to parse an individual note without turning it into four sixteenth notes.
+     * The returned trailing rests are real slots during playback and in the editor.
      */
     fun completeMeasures(notes: List<ScoreNote>): List<ScoreNote> {
-        val missing = (4 - notes.size % 4) % 4
-        require(notes.size + missing <= MAX_BEATS) { "音符は4096拍以内にしてください" }
+        val missing = (SLOTS_PER_BAR - notes.size % SLOTS_PER_BAR) % SLOTS_PER_BAR
+        require(notes.size + missing <= MAX_BEATS) { "音符は16384個以内にしてください" }
         return if (missing == 0) notes else
             notes + List(missing) { ScoreNote("休符", null) }
     }
@@ -89,7 +95,7 @@ object ScoreParser {
                 }
                 else -> error("使用できない文字: '${input[i]}'（位置 ${i + 1}）")
             }
-            require(result.size <= MAX_BEATS) { "音符は4096個以内にしてください" }
+            require(result.size <= MAX_BEATS) { "音符は16384個以内にしてください" }
         }
         require(result.isNotEmpty()) { "楽譜を入力してください" }
         require(result.any { it.frequency != null }) { "音符を1つ以上入力してください" }

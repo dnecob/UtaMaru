@@ -12,7 +12,7 @@ class ScorePresetStore(context: Context) {
         require(slot in 0..2)
         val text = prefs.getString("score_$slot", null) ?: return null
         val name = prefs.getString("name_$slot", null)?.takeIf { it.isNotBlank() } ?: "曲${slot + 1}"
-        val bpm = prefs.getInt("bpm_$slot", 200).coerceIn(60, 500)
+        val bpm = prefs.getInt("bpm_$slot", 200).coerceIn(ScoreParser.MIN_BPM, ScoreParser.MAX_BPM)
         return try {
             // Unversioned slots were saved by v0.6.6 or earlier. In that
             // notation, whitespace only separated notes (never represented a rest).
@@ -24,7 +24,7 @@ class ScorePresetStore(context: Context) {
 
     /** commit() makes completion synchronous, so the app reports success only after persistence. */
     fun save(slot: Int, preset: SavedScorePreset): Boolean {
-        require(slot in 0..2 && preset.bpm in 60..500 && preset.name.isNotBlank())
+        require(slot in 0..2 && preset.bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && preset.name.isNotBlank())
         val complete = ScoreParser.parseCompleteMeasures(preset.scoreText)
         return prefs.edit()
             .putString("score_$slot", ScoreParser.serialize(complete))

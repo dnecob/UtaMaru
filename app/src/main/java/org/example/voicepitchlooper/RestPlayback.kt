@@ -53,11 +53,15 @@ object RestPlaybackPlan {
  */
 class RestOutputMixer(
     private val delaySamples: Int = 8192,
-    private val matchImprovedLevel: Boolean = false
+    private val matchImprovedLevel: Boolean = false,
+    private val uncappedChordGain: Boolean = false
 ) {
     enum class Selection { SHIFTED, RAW, SILENCE }
 
     private val ring = ShortArray(32768)
+    // Avoid allocating a 960-sample array every 20ms on the new CEG path.
+    // Every slot is overwritten before use; no change in the samples mixed.
+    private var delayedFrame = ShortArray(0)
     private val mask = ring.size - 1
     private var written = 0L
     private var shiftedGain = 0.0
@@ -74,12 +78,30 @@ class RestOutputMixer(
         voiceDetected: Boolean = false
     ) {
         require(count in 0..shifted.size && count <= input.size)
+        mixSamples(input, count, selection, voiceDetected, { shifted[it].toDouble() },
+            { shifted[it].toDouble() }) { i, value ->
+            shifted[i] = value.roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    internal fun mix(shifted: DoubleArray, input: ShortArray, count: Int, selection: Selection,
+                     voiceDetected: Boolean = false, levelReference: DoubleArray? = null) {
+        require(count in 0..shifted.size && count <= input.size &&
+            (levelReference == null || count <= levelReference.size))
+        mixSamples(input, count, selection, voiceDetected, { shifted[it] },
+            { levelReference?.get(it) ?: shifted[it] }) { i, value -> shifted[i] = value }
+    }
+
+    private inline fun mixSamples(input: ShortArray, count: Int, selection: Selection,
+                                  voiceDetected: Boolean, read: (Int) -> Double,
+                                  readReference: (Int) -> Double, write: (Int, Double) -> Unit) {
         val wantShifted = if (selection == Selection.SHIFTED) 1.0 else 0.0
         val wantRaw = if (selection == Selection.RAW) 1.0 else 0.0
-        val delayed = ShortArray(count)
+        if (delayedFrame.size < count) delayedFrame = ShortArray(count)
+        val delayed = delayedFrame
         var wetSquare = 0.0
         var drySquare = 0.0
-        var wetPeak = 0
+        var wetPeak = 0.0
         // Construct the actual latency-matched reference before measuring loudness.
         for (i in 0 until count) {
             val index = written.toInt() and mask
@@ -88,8 +110,8 @@ class RestOutputMixer(
                 ring[(written - delaySamples).toInt() and mask].toInt()
             delayed[i] = dry.toShort()
             if (matchImprovedLevel && voiceDetected && selection == Selection.SHIFTED) {
-                val wet = shifted[i].toInt()
-                wetSquare += wet.toDouble() * wet
+                val wet = readReference(i)
+                wetSquare += wet * wet
                 drySquare += dry.toDouble() * dry
                 wetPeak = maxOf(wetPeak, kotlin.math.abs(wet))
             }
@@ -101,8 +123,16 @@ class RestOutputMixer(
             val dryRms = sqrt(drySquare / count)
             // Skip quiet/no-pitch frames instead of boosting noise or silent PSOLA gaps.
             if (dryRms > 260.0 && wetRms > 130.0) {
-                val peakCeiling = if (wetPeak > 0) 31000.0 / wetPeak else 4.0
-                val desired = (dryRms / wetRms).coerceIn(0.75, min(4.0, maxOf(0.75, peakCeiling)))
+                // Keep the existing safe, conservative normal-PSOLA matcher.
+                // CEG is an explicitly uncapped experiment: only Int16 saturation
+                // remains, so it can reach the dry voice level even when >4x gain
+                // would have been required. No manual OutputBoostProcessor call.
+                val desired = if (uncappedChordGain) {
+                    (dryRms / wetRms).coerceAtLeast(1.0)
+                } else {
+                    val peakCeiling = if (wetPeak > 0) 31000.0 / wetPeak else 4.0
+                    (dryRms / wetRms).coerceIn(0.75, min(4.0, maxOf(0.75, peakCeiling)))
+                }
                 // Smooth over multiple 20ms frames: quick enough for a phrase, not pumping per sample.
                 val follow = if (desired > levelGoal) 0.18 else 0.12
                 levelGoal += (desired - levelGoal) * follow
@@ -113,9 +143,9 @@ class RestOutputMixer(
             levelGain += (levelGoal - levelGain) * 0.002
             shiftedGain += (wantShifted - shiftedGain) * 0.004
             rawGain += (wantRaw - rawGain) * 0.004
-            val wet = shifted[i].toInt() * (if (matchImprovedLevel) levelGain else 1.0)
+            val wet = read(i) * (if (matchImprovedLevel) levelGain else 1.0)
             val blended = wet * shiftedGain + delayed[i].toInt() * rawGain
-            shifted[i] = blended.roundToInt().coerceIn(-32768, 32767).toShort()
+            write(i, blended)
         }
     }
 }

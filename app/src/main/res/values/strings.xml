@@ -20,13 +20,49 @@
     <string name="score_hpf_content_desc">ハイパスの割合を調整</string>
     <string name="score_hpf_off">現在：OFF（低域カットなし）</string>
     <string name="score_hpf_value">現在：楽譜音程の%1$d%%未満を減衰</string>
-    <string name="pitch_lower_limit_value">低音側の下限：%1$.2f倍</string>
-    <string name="pitch_upper_limit_value">高音側の上限：%1$.2f倍</string>
-    <string name="pitch_lower_limit_desc">低音側の下限を調整</string>
-    <string name="pitch_upper_limit_desc">高音側の上限を調整</string>
 
+
+
+
+    <string name="cpu_affinity_title">CPUコア設定</string>
+    <string name="cpu_affinity_auto">自動（OSに任せる）</string>
+
+    <string name="cpu_affinity_big">高性能コア優先</string>
+    <string name="cpu_affinity_desc">音程変換スレッドのみ高性能コアを使用します。停止中に切り替え可能。指定できない端末では自動で動作します。</string>
     <string name="pitch_range_content_desc">ピッチ変換倍率の範囲。左のつまみは低音側、右のつまみは高音側</string>
     <string name="pitch_lower_side">低音側</string>
     <string name="pitch_upper_side">高音側</string>
-    <string name="pitch_range_slider_desc">青＝低音側の下限、緑＝高音側の上限。範囲を広げるほど声質が崩れやすくなります。</string>
+    <string name="pitch_range_slider_desc">青＝低音側の下限、緑＝高音側の上限。範囲を広げるほど声質が崩れやすくなります。楽譜の音域と自分の声域に合わせて調整してください。</string>
+    <string name="midi_library_title">MIDIファイル選択</string>
+    <string name="midi_library_search">ファイル名で検索</string>
+    <string name="midi_library_refresh">更新</string>
+    <string name="midi_library_browse">他のフォルダから選択</string>
+    <string name="midi_library_scanning">Download・Musicフォルダを検索中…</string>
+    <string name="midi_library_empty">MIDIファイルが見つかりません。表示されないファイルは「他のフォルダから選択」で開けます。</string>
+    <string name="midi_library_no_match">該当するファイルがありません。</string>
+    <string name="midi_library_permission">自動検索には音楽・オーディオへのアクセス許可が必要です。許可しなくても「他のフォルダから選択」は使えます。</string>
+    <string name="midi_library_grant">アクセスを許可</string>
+    <string name="midi_library_scan_error">MIDIファイルを検索できませんでした。</string>
+    <string name="midi_library_open_error">MIDIファイルを開けませんでした</string>
+    <string name="midi_library_subtitle">Download又はMusicフォルダ内のMIDIファイル一覧</string>
+    <string name="midi_library_settings_notice">この一覧のMIDIファイルごとの設定は自動保存されます。Download・Musicフォルダ内の一覧に存在しないMIDIの設定は自動削除されます（検索による絞り込みは対象外）。</string>
+    <string name="midi_part_polyphony_notice">※同時発音数が増えるほど声が重なり、速く話すと音階や言葉が聞き取りにくくなります。</string>
+    <string name="midi_octave_loop_next">詳細設定へ</string>
+    <string name="midi_loop_previous_bar">%1$sを0.1秒戻す</string>
+    <string name="midi_loop_next_bar">%1$sを0.1秒進める</string>
+    <string name="midi_loop_enable">ABリピート</string>
+    <string name="midi_loop_hint">A：開始位置 / B：終了位置（全再生時間 %1$s）</string>
+    <string name="midi_loop_auto_start">自動頭出し</string>
+    <string name="midi_loop_auto_end">自動終端</string>
+    <string name="midi_loop_preview_hint">AはAから曲末まで、BはB直前5秒からAへ折り返して曲末まで。選択パートのみ再生。</string>
+    <string name="midi_loop_current_time">現在の再生時間：%1$s</string>
+    <string name="midi_loop_preview_a">▶ A</string>
+    <string name="midi_loop_preview_b">▶ B</string>
+    <string name="midi_loop_stop">■ 停止</string>
+    <string name="midi_loop_invalid">AとBを再生時間の範囲内で指定してください。</string>
+    <string name="midi_velocity_fade_in">ベロシティに応じたフェードイン</string>
+    <string name="midi_velocity_fade_in_hint">ベロシティが高い音符ほど素早く、低い音符ほど緩やかに発音します。音量には反映しません。</string>
+    <string name="midi_part_boost_amount">ブースト指定されたパートの増幅量</string>
+    <string name="short_gap_legato_title">発音の隙間補完（音質改善エンジンのみ）</string>
+    <string name="short_gap_legato_desc">単音の場合はOFF、和音の場合はON推奨。\n発音終わりの母音を伸ばすことで、次の発音の準備動作などで途切れやすい音の隙間を埋めます。</string>
 </resources>

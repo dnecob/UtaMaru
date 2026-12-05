@@ -10,12 +10,12 @@ import kotlin.math.abs
 
 /** Restored compact two-thumb pitch-range track from app(6).zip.
  *  One physical track with separate lower and upper pitch-ratio handles.
- * The two halves use different scales so 0.3..1.0 is not squeezed into a few pixels.
- * High end spans 1.0..10.0; pitch/timbre quality may worsen at the extremes.
+ * The two halves use different scales so 0.1..1.0 is not squeezed into a few pixels.
+ * High end spans 1.0..15.0; pitch/timbre quality may worsen at the extremes.
  */
 class PitchRangeSlider(context: Context) : View(context) {
     var lower = 0.5; private set
-    var upper = 3.5; private set
+    var upper = 7.0; private set
     var onRangeChanged: ((Double, Double) -> Unit)? = null
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val palette = UiTheme.palette(context)
@@ -33,8 +33,8 @@ class PitchRangeSlider(context: Context) : View(context) {
     private fun leftX() = paddingLeft + dp(24f)
     private fun rightX() = width - paddingRight - dp(24f)
     private fun midX() = leftX() + (rightX() - leftX()) * centerFraction
-    private fun lowX() = leftX() + (midX() - leftX()) * ((lower - 0.3) / 0.7).toFloat()
-    private fun highX() = midX() + (rightX() - midX()) * ((upper - 1.0) / 9.0).toFloat()
+    private fun lowX() = leftX() + (midX() - leftX()) * ((lower - 0.1) / 0.9).toFloat()
+    private fun highX() = midX() + (rightX() - midX()) * ((upper - 1.0) / 14.0).toFloat()
     private fun levelY() = dp(29f)
 
     init {
@@ -76,9 +76,9 @@ class PitchRangeSlider(context: Context) : View(context) {
         drawLine(canvas, left, right, y, palette.track, 6f)
         drawLine(canvas, lowX(), highX(), y, palette.accent, 6f)
         drawLine(canvas, mid, mid, y - dp(11f), palette.border, 2f)
-        txt(canvas, "0.3", left, y + dp(23f), 11f, palette.muted)
+        txt(canvas, "0.1", left, y + dp(23f), 11f, palette.muted)
         txt(canvas, "1.0", mid, y + dp(23f), 11f, palette.muted)
-        txt(canvas, "10.0", right, y + dp(23f), 11f, palette.muted)
+        txt(canvas, "15.0", right, y + dp(23f), 11f, palette.muted)
         for ((cx, color) in listOf(lowX() to palette.low,
                                   highX() to palette.high)) {
             ink.color = palette.handleOutline
@@ -158,8 +158,8 @@ class PitchRangeSlider(context: Context) : View(context) {
         if (span <= 0) return
         val fraction = if (dragging == 1) ((x - leftX()) / span).coerceIn(0f, 1f)
                        else ((x - midX()) / span).coerceIn(0f, 1f)
-        val low = if (dragging == 1) PitchRange.lowerStep(0.3 + fraction * 0.7) else lower
-        val high = if (dragging == 2) PitchRange.upperStep(1.0 + fraction * 9.0) else upper
+        val low = if (dragging == 1) PitchRange.lowerStep(0.1 + fraction * 0.9) else lower
+        val high = if (dragging == 2) PitchRange.upperStep(1.0 + fraction * 14.0) else upper
         if (low != lower || high != upper) {
             lower = low; upper = high
             invalidate()

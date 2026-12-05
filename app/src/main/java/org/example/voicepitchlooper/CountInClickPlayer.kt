@@ -33,6 +33,7 @@ class CountInClickPlayer(
 
     private fun playClicks() {
         var track: AudioTrack? = null
+        var displayPoll: AudioPresentationPoll? = null
         var failure: String? = null
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO)
@@ -63,16 +64,15 @@ class CountInClickPlayer(
 
             val buffer = ShortArray(480)  // 10ms
             var queued = 0
-            var announced = 0
             fun playedFrames(): Long = output.playbackHeadPosition.toLong() and 0xFFFF_FFFFL
-            fun announce() {
-                val heard = playedFrames()
-                while (announced < CountInClickSynth.COUNT_IN_BEATS && synth.beatStarts[announced] <= heard) {
-                    val remaining = CountInClickSynth.COUNT_IN_BEATS - announced
-                    announced++
-                    mainHandler.post { if (!cancelled) onCount(remaining) }
+            var announced = -1
+            displayPoll = AudioPresentationPoll(output, rate, synth.totalFrames.toLong()) { frame ->
+                val index = synth.beatStarts.indexOfLast { it.toLong() <= frame }.coerceAtLeast(0)
+                if (!cancelled && index != announced) {
+                    announced = index
+                    onCount(CountInClickSynth.COUNT_IN_BEATS - index)
                 }
-            }
+            }.also { it.start() }
             while (!cancelled && queued < synth.totalFrames) {
                 val count = minOf(buffer.size, synth.totalFrames - queued)
                 synth.render(queued, buffer, count)
@@ -83,18 +83,15 @@ class CountInClickPlayer(
                     offset += written
                 }
                 queued += offset
-                announce()
             }
             // AudioTrack.write queues samples; do not start the microphone until
             // the actual playback head has finished all eight beats.
             val deadline = SystemClock.elapsedRealtime() + 2_000L
             while (!cancelled && playedFrames() < synth.totalFrames) {
-                announce()
                 check(SystemClock.elapsedRealtime() < deadline) { "カウント音の再生が停止しました" }
                 Thread.sleep(5L)
             }
             if (!cancelled) {
-                announce()
                 // Give the speaker path a small tail so its last click won't enter the mic.
                 Thread.sleep(50L)
             }
@@ -103,6 +100,7 @@ class CountInClickPlayer(
         } catch (e: Exception) {
             if (!cancelled) failure = e.message ?: "カウント音を再生できません"
         } finally {
+            displayPoll?.stop()
             try { track?.pause() } catch (_: Exception) { }
             try { track?.flush() } catch (_: Exception) { }
             try { track?.release() } catch (_: Exception) { }

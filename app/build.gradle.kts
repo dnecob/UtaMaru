@@ -10,8 +10,8 @@ android {
         applicationId = "org.example.voicepitchlooper"
         minSdk = 31              // Android 12+
         targetSdk = 36
-        versionCode = 46
-        versionName = "0.8.11.0"
+        versionCode = 47
+        versionName = "0.9.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -21,9 +21,27 @@ android {
     externalNativeBuild {
         cmake { path = file("src/main/cpp/CMakeLists.txt") }
     }
+    // Local signing credentials are read from the user's Gradle properties, never from Git.
+    val releaseStore = providers.gradleProperty("utamaruSigningStoreFile").orNull
+    val releaseStorePassword = providers.gradleProperty("utamaruSigningStorePassword").orNull
+    val releaseAlias = providers.gradleProperty("utamaruSigningKeyAlias").orNull
+    val releaseKeyPassword = providers.gradleProperty("utamaruSigningKeyPassword").orNull
+    if (listOf(releaseStore, releaseStorePassword, releaseAlias, releaseKeyPassword).all { it != null }) {
+        signingConfigs.create("localRelease") {
+            storeFile = file(requireNotNull(releaseStore))
+            storePassword = releaseStorePassword
+            keyAlias = releaseAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
     buildTypes {
+        debug {
+            isDefault = false
+        }
         release {
+            isDefault = true
             isMinifyEnabled = false
+            signingConfigs.findByName("localRelease")?.let { signingConfig = it }
         }
     }
 }

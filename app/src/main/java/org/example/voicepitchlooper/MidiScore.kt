@@ -1,0 +1,669 @@
+package org.example.voicepitchlooper
+
+import java.io.ByteArrayOutputStream
+
+import java.util.ArrayDeque
+import kotlin.math.pow
+import kotlin.math.roundToLong
+
+/** Absolute positions in the original 24 kHz MIDI timeline. B is exclusive. */
+data class MidiLoop(val a: Long, val b: Long)
+enum class MidiPreview { A, B }
+
+/** Parsed SMF parts are indexed by track AND channel (format 0 also supports part selection). */
+data class MidiPart(val id: Int, val track: Int, val channel: Int, val name: String, val count: Int) {
+    val caption: String get() = "Ch${channel + 1}  $name  (${count}音)"
+}
+
+/** Precompiled, actually playable notes. For HOLD_LAST the end time already includes filled gaps. */
+data class MidiPlaybackNote(
+    val id: Int, val pitch: Int, val startSample: Long, val endSample: Long,
+    val partGain: Double = 1.0,
+    // Velocity controls only attack duration, in the original 24kHz MIDI clock.
+    val velocityFadeInSamples: Long = 240L
+) {
+    val hz: Double get() = 440.0 * 2.0.pow((pitch - 69) / 12.0)
+    val label: String get() {
+        val names = arrayOf("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+        return names[pitch % 12] + (pitch / 12 - 1)
+    }
+}
+
+data class MidiNoteEdge(val sample: Long, val noteIndex: Int, val on: Boolean)
+class MidiPlaybackPlan(
+    val notes: List<MidiPlaybackNote>,
+    val edges: List<MidiNoteEdge>,
+    val lengthSamples: Long,
+    val peakVoices: Int,
+    val partCount: Int,
+    val boostedParts: Set<Int> = emptySet(),
+    val boostDb: Int = MidiScore.DEFAULT_BOOST_DB
+)
+
+/** Entire parsing and rest-plan construction run before microphone capture starts. */
+class MidiScore private constructor(
+    val parts: List<MidiPart>,
+    private val rawNotes: List<RawNote>,
+    private val tempoChanges: List<Tempo>,
+    private val meters: List<Meter>,
+    private val programs: List<Program>,
+    private val ppq: Int,
+    private val endTick: Long,
+    private val originalMidi: ByteArray
+) {
+    private data class RawNote(val partId: Int, val pitch: Int, val start: Long, val end: Long, val velocity: Int)
+    private data class Meter(val tick: Long, val beats: Int, val denominatorPower: Int)
+    private data class Program(val track: Int, val channel: Int, val tick: Long, val value: Int)
+    private data class Tempo(val tick: Long, val micros: Int, val ordinal: Int)
+    private data class StampedNote(val pitch: Int, val start: Long, val end: Long, val velocity: Int)
+    private data class Event(val tick: Long, val index: Int, val on: Boolean)
+    private data class Interval(val id: Int, val pitch: Int, var start: Long, var end: Long)
+
+    /** Build a completed timeline with automatically sized polyphony, including rest handling and optional time-range clipping, exactly once. */
+    fun prepare(selected: Set<Int>, restMode: RestPlaybackMode = RestPlaybackMode.HOLD_LAST,
+                octaveShift: Int = 0,
+                boostedParts: Set<Int> = emptySet(),
+                loop: MidiLoop? = null,
+                boostDb: Int = DEFAULT_BOOST_DB): MidiPlaybackPlan {
+        require(octaveShift in -2..2) { "オクターブ移調は-2〜+2の範囲で指定してください" }
+        require(selected.isNotEmpty()) { "MIDIのパートを選択してください" }
+        require(selected.all { id -> parts.any { it.id == id } }) { "MIDIのパート指定が不正です" }
+        require(selected.containsAll(boostedParts)) { "ブースト対象は選択済みパートに限ります" }
+        require(boostDb in MIN_BOOST_DB..MAX_BOOST_DB) { "Invalid MIDI part boost" }
+        val boostGain = 10.0.pow(boostDb / 20.0)
+        val chosen = rawNotes.filter { it.partId in selected }
+        require(chosen.isNotEmpty()) { "選択したパートに音符がありません" }
+
+        // Compare note endings at original MIDI ticks, never at rounded PCM samples.
+        // A one-tick stagger must NOT be mistaken for a simultaneous ending.
+        val events = ArrayList<Event>(chosen.size * 2)
+        chosen.forEachIndexed { index, n ->
+            if (n.end > n.start) {
+                events.add(Event(n.start, index, true))
+                events.add(Event(n.end, index, false))
+            }
+        }
+        events.sortWith(compareBy<Event> { it.tick }.thenBy { if (it.on) 1 else 0 }.thenBy { it.index })
+        require(events.isNotEmpty()) { "長さのあるMIDI音符がありません" }
+        val lastTick = maxOf(endTick, events.last().tick)
+
+        // Tick spans are first resolved without a tempo approximation. The active
+        // set only contains selected parts, so a rest is 'ALL selected parts rest'.
+        data class Span(val begin: Long, val end: Long, val ids: IntArray, val isGap: Boolean)
+        val spans = ArrayList<Span>()
+        val active = linkedSetOf<Int>()
+        // Preserve the original MIDI origin; leading silence is only trimmed in part audition.
+        var prev = 0L
+        var at = 0
+        while (at < events.size) {
+            val tick = events[at].tick
+            if (tick > prev) spans.add(Span(prev, tick, active.toIntArray(), active.isEmpty()))
+            val ended = ArrayList<Int>(4)
+            // All same-tick note-offs are a single ending, even if different parts.
+            while (at < events.size && events[at].tick == tick && !events[at].on) {
+                if (active.remove(events[at].index)) ended.add(events[at].index)
+                at++
+            }
+            while (at < events.size && events[at].tick == tick && events[at].on) {
+                active.add(events[at].index)
+                at++
+            }
+            // No newly-active notes: only the last notes ending at THIS tick may
+            // fill the following all-rest span, not earlier-ended notes.
+            if (active.isEmpty() && ended.isNotEmpty()) {
+                // Store a tiny marker span (zero duration) for the exact ending group.
+                spans.add(Span(tick, tick, ended.toIntArray(), true))
+            }
+            prev = tick
+        }
+        if (lastTick > prev) spans.add(Span(prev, lastTick, active.toIntArray(), active.isEmpty()))
+
+        // Convert the event stream into playback intervals. A HOLD fill always
+        // extends ONLY the group ending at the same exact tick, and only while
+        // there are no real selected notes. No per-part filling is performed.
+        val extendedEnd = LongArray(chosen.size) { chosen[it].end }
+        var held = IntArray(0)
+        for (s in spans) {
+            if (s.begin == s.end) {
+                if (s.isGap) held = s.ids
+                continue
+            }
+            if (!s.isGap) { held = IntArray(0); continue }
+            if (restMode == RestPlaybackMode.HOLD_LAST && held.isNotEmpty()) {
+                for (idx in held) {
+                    val n = chosen[idx]
+                    if (n.end <= s.begin) {
+                        extendedEnd[idx] = maxOf(extendedEnd[idx], s.end)
+                    }
+                }
+            }
+        }
+        val intervals = ArrayList<Interval>(chosen.size)
+        chosen.forEachIndexed { i, n ->
+            if (n.end > n.start) intervals.add(Interval(i, n.pitch, n.start,
+                if (restMode == RestPlaybackMode.HOLD_LAST) extendedEnd[i] else n.end))
+        }
+
+        // Global tempo map, including non-selected tracks, resolved off the audio thread.
+        val ticks = (intervals.flatMap { listOf(it.start, it.end, chosen[it.id].end) } + lastTick).distinct().sorted()
+        val timeAtTick = HashMap<Long, Long>(ticks.size)
+        val changes = tempoChanges.sortedWith(compareBy<Tempo> { it.tick }.thenBy { it.ordinal })
+        var changeIndex = 0
+        var tempo = 500_000
+        var cursor = 0L
+        var numerator = 0L
+        for (tick in ticks) {
+            while (changeIndex < changes.size && changes[changeIndex].tick <= tick) {
+                val change = changes[changeIndex++]
+                numerator += (change.tick - cursor) * tempo
+                cursor = change.tick
+                tempo = change.micros
+            }
+            val microTimesPpq = numerator + (tick - cursor) * tempo
+            timeAtTick[tick] = (microTimesPpq.toDouble() * 24_000.0 /
+                (ppq * 1_000_000.0)).roundToLong()
+        }
+        // Transpose the precompiled playback notes only; MIDI timing, parts and
+        // exact-tick HOLD_LAST groups remain unchanged. No per-frame shift work.
+        val mapped = intervals.mapIndexedNotNull { index, it ->
+            val begin = timeAtTick.getValue(it.start)
+            val end = timeAtTick.getValue(it.end)
+            if (end <= begin) null else {
+                val pitch = it.pitch + octaveShift * 12
+                require(pitch in 0..127) {
+                    "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください"
+                }
+                val gain = if (chosen[it.id].partId in boostedParts) boostGain else 1.0
+                // Cap against the written note, not the HOLD_LAST extension.
+                val writtenLength = timeAtTick.getValue(chosen[it.id].end) - begin
+                val attack = velocityAttackSamples(chosen[it.id].velocity, writtenLength)
+                MidiPlaybackNote(index, pitch, begin, end, gain, attack)
+            }
+        }
+        require(mapped.isNotEmpty()) { "長さのあるMIDI音符がありません" }
+
+        val range = sampleRange(loop)
+        val clipped = mapped.mapNotNull { n ->
+            val begin = maxOf(n.startSample, range.first)
+            val end = minOf(n.endSample, range.second)
+            if (end > begin) n.copy(startSample = begin - range.first,
+                endSample = end - range.first) else null
+        }
+        // Clip in original MIDI coordinates first: saved A/B positions and native
+        // previews always refer to written time. Only the live SKIP plan removes
+        // the complement of the union of selected note intervals, including
+        // leading/trailing rests. Overlapping notes retain their relative timing.
+        var length = range.second - range.first
+        val playback = if (restMode == RestPlaybackMode.SKIP_TO_NEXT && clipped.isNotEmpty()) {
+            val offsets = LongArray(clipped.size)
+            var coveredEnd = 0L
+            var removed = 0L
+            for (i in clipped.indices.sortedBy { clipped[it].startSample }) {
+                val n = clipped[i]
+                if (n.startSample > coveredEnd) removed += n.startSample - coveredEnd
+                offsets[i] = removed
+                coveredEnd = maxOf(coveredEnd, n.endSample)
+            }
+            length = coveredEnd - removed
+            clipped.mapIndexed { i, n ->
+                n.copy(startSample = n.startSample - offsets[i], endSample = n.endSample - offsets[i])
+            }
+        } else clipped
+        val resultEdges = ArrayList<MidiNoteEdge>(playback.size * 2)
+        playback.forEachIndexed { i, n ->
+            resultEdges.add(MidiNoteEdge(n.startSample, i, true))
+            resultEdges.add(MidiNoteEdge(n.endSample, i, false))
+        }
+        resultEdges.sortWith(compareBy<MidiNoteEdge> { it.sample }
+            .thenBy { if (it.on) 1 else 0 }.thenBy { it.noteIndex })
+        var activeCount = 0
+        var peak = 0
+        for (edge in resultEdges) {
+            activeCount += if (edge.on) 1 else -1
+            peak = maxOf(peak, activeCount)
+        }
+        require(peak > 0) { "指定範囲に再生可能なMIDI音符がありません" }
+        return MidiPlaybackPlan(playback, resultEdges, length.coerceAtLeast(1L), peak, selected.size, boostedParts.toSet(), boostDb)
+    }
+
+    private data class BarSegment(val start: Long, val end: Long, val unitNumerator: Long,
+                                  val unitDenominator: Long, val firstBar: Long, val count: Long)
+
+    private val barSegments: List<BarSegment> by lazy {
+        val changes = (listOf(Meter(0L, 4, 2)) + meters).sortedBy { it.tick }
+            .groupBy { it.tick }.values.map { it.last() }.filter { it.tick < endTick }
+        var first = 1L
+        changes.mapIndexed { i, m ->
+            val end = changes.getOrNull(i + 1)?.tick ?: endTick
+            val num = ppq.toLong() * 4L * m.beats
+            val den = 1L shl m.denominatorPower
+            // A mid-measure signature change starts a new measure, closing the partial one.
+            val count = ((end - m.tick) * den + num - 1) / num
+            BarSegment(m.tick, end, num, den, first, count).also { first += count }
+        }
+    }
+
+    val measureCount: Int get() = barSegments.sumOf { it.count }.coerceIn(1L, Int.MAX_VALUE.toLong() - 1).toInt()
+
+    private fun measureStart(bar: Int): Long {
+        require(bar in 1..measureCount + 1)
+        if (bar == measureCount + 1) return endTick
+        val s = barSegments.last { it.firstBar <= bar.toLong() }
+        val n = bar.toLong() - s.firstBar
+        return (s.start + (n * s.unitNumerator + s.unitDenominator / 2) / s.unitDenominator).coerceAtMost(s.end)
+    }
+
+    private val sortedTempos by lazy { tempoChanges.sortedWith(compareBy<Tempo> { it.tick }.thenBy { it.ordinal }) }
+    private fun samplesAtTicks(ticks: Collection<Long>): Map<Long, Long> {
+        var i = 0; var cursor = 0L; var tempo = 500_000; var numerator = 0L
+        return ticks.distinct().sorted().associateWith { tick ->
+            while (i < sortedTempos.size && sortedTempos[i].tick <= tick) {
+                val c = sortedTempos[i++]
+                numerator += (c.tick - cursor) * tempo
+                cursor = c.tick; tempo = c.micros
+            }
+            ((numerator + (tick - cursor) * tempo).toDouble() * 24_000.0 /
+                (ppq * 1_000_000.0)).roundToLong()
+        }
+    }
+
+    val durationSamples: Long by lazy { samplesAtTicks(listOf(endTick)).getValue(endTick) }
+
+    /** Migrate a previously saved inclusive bar range, without changing its timing. */
+    internal fun legacyBarLoop(a: Int, b: Int): MidiLoop? {
+        if (a !in 1..measureCount || b !in a..measureCount) return null
+        val start = measureStart(a); val end = measureStart(b + 1)
+        val map = samplesAtTicks(listOf(start, end))
+        val first = map.getValue(start); val last = map.getValue(end)
+        return if (last > first) MidiLoop(first, last) else null
+    }
+
+    /** Real note boundaries of all selected parts, before any rest filling. */
+    internal fun selectedNoteRange(selected: Set<Int>): MidiLoop? {
+        val notes = rawNotes.filter { it.partId in selected && it.end > it.start }
+        if (notes.isEmpty()) return null
+        val start = notes.minOf { it.start }; val end = notes.maxOf { it.end }
+        val map = samplesAtTicks(listOf(start, end))
+        val first = map.getValue(start); val last = map.getValue(end)
+        return if (last > first) MidiLoop(first, last) else null
+    }
+
+    fun sampleRange(loop: MidiLoop?): Pair<Long, Long> {
+        val a = loop?.a ?: 0L
+        val b = loop?.b ?: durationSamples
+        require(a >= 0 && b > a && b <= durationSamples) { "Invalid MIDI time range" }
+        return a to b
+    }
+
+    /** Both the SMF renderer and the UI use this same original-time mapping. */
+    internal fun previewTimeline(loop: MidiLoop?, preview: MidiPreview): MidiPreviewTimeline {
+        val (a, b) = sampleRange(loop)
+        val ranges = when (preview) {
+            MidiPreview.A -> listOf(a to durationSamples)
+            MidiPreview.B -> listOf(maxOf(a, b - 120_000L) to b, a to durationSamples)
+        }
+        return MidiPreviewTimeline(ranges)
+    }
+
+    /** Selected-only preview, rendered as a fresh SMF on a millisecond time grid.
+     * Clip notes at every preview boundary, including notes already sounding at A.
+     * Program changes are retained per part; no volume/expression automation.
+     */
+    fun prepareSelectedNativeMidi(selected: Set<Int>, shift: Int, loop: MidiLoop?, preview: MidiPreview): ByteArray {
+        require(selected.isNotEmpty() && selected.all { id -> parts.any { it.id == id && it.channel != 9 } })
+        val ranges = previewTimeline(loop, preview).ranges
+        val notes = rawNotes.filter { it.partId in selected && it.end > it.start }
+        val selectedParts = parts.filter { it.id in selected }
+        val selectedPrograms = programs.filter { pr -> selectedParts.any { it.track == pr.track && it.channel == pr.channel } }
+        val times = samplesAtTicks(notes.flatMap { listOf(it.start, it.end) } + selectedPrograms.map { it.tick })
+        val out = ByteArrayOutputStream()
+        out.write("MThd".toByteArray(Charsets.US_ASCII)); writeInt32(out, 6)
+        writeInt16(out, 1); writeInt16(out, selectedParts.size + 1); writeInt16(out, 500)
+        fun track(data: ByteArray) { out.write("MTrk".toByteArray(Charsets.US_ASCII)); writeInt32(out, data.size); out.write(data) }
+        // One tick = 1ms; use original resolved tempo timings, not a constant song tempo.
+        track(byteArrayOf(0, 0xff.toByte(), 0x51, 3, 7, 0xa1.toByte(), 0x20, 0, 0xff.toByte(), 0x2f, 0))
+        val available = (0..15).filter { it != 9 }.toMutableList()
+        data class Msg(val tick: Long, val order: Int, val bytes: ByteArray)
+        fun ms(sample: Long) = (sample + 12) / 24
+        for (part in selectedParts) {
+            val ch = if (available.remove(part.channel)) part.channel else if (available.isNotEmpty()) available.removeAt(0) else part.channel
+            val pr = selectedPrograms.filter { it.track == part.track && it.channel == part.channel }.sortedBy { it.tick }
+            val pn = notes.filter { it.partId == part.id }
+            val messages = ArrayList<Msg>()
+            var base = 0L
+            for ((from, to) in ranges) {
+                val initial = pr.lastOrNull { times.getValue(it.tick) <= from }?.value ?: 0
+                messages.add(Msg(ms(base), 1, byteArrayOf((0xc0 or ch).toByte(), initial.toByte())))
+                for (program in pr) {
+                    val t = times.getValue(program.tick)
+                    if (t > from && t < to) messages.add(Msg(ms(base + t - from), 1,
+                        byteArrayOf((0xc0 or ch).toByte(), program.value.toByte())))
+                }
+                for (n in pn) {
+                    val start = maxOf(from, times.getValue(n.start)); val end = minOf(to, times.getValue(n.end))
+                    if (end <= start) continue
+                    val pitch = n.pitch + shift * 12
+                    require(pitch in 0..127) { "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください" }
+                    val on = ms(base + start - from); val off = ms(base + end - from)
+                    if (off <= on) continue
+                    messages.add(Msg(on, 2, byteArrayOf((0x90 or ch).toByte(), pitch.toByte(), 100)))
+                    messages.add(Msg(off, 0, byteArrayOf((0x80 or ch).toByte(), pitch.toByte(), 0)))
+                }
+                base += to - from
+            }
+            val data = ByteArrayOutputStream(); var last = 0L
+            for (m in messages.sortedWith(compareBy<Msg> { it.tick }.thenBy { it.order })) {
+                writeVlq(data, m.tick - last); data.write(m.bytes); last = m.tick
+            }
+            writeVlq(data, ms(base) - last); data.write(byteArrayOf(0xff.toByte(), 0x2f, 0)); track(data.toByteArray())
+        }
+        return out.toByteArray()
+    }
+
+    /** Raw part audition: trim only the opening silence. Preserve interior rests,
+     * note lengths, overlaps and global tempo changes. Do not use HOLD_LAST. */
+    fun preparePartPreview(partId: Int): List<MidiPlaybackNote> {
+        require(parts.any { it.id == partId }) { "MIDIパートが見つかりません" }
+        val selectedNotes = rawNotes.filter { it.partId == partId && it.end > it.start }
+        require(selectedNotes.isNotEmpty()) { "試聴できる音符がありません" }
+        val firstTick = selectedNotes.minOf { it.start }
+        val ticks = (selectedNotes.flatMap { listOf(it.start, it.end) } + firstTick)
+            .distinct().sorted()
+        val timeAtTick = HashMap<Long, Long>(ticks.size)
+        val changes = tempoChanges.sortedWith(compareBy<Tempo> { it.tick }.thenBy { it.ordinal })
+        var ci = 0
+        var tempo = 500_000
+        var cursor = 0L
+        var numerator = 0L
+        for (tick in ticks) {
+            while (ci < changes.size && changes[ci].tick <= tick) {
+                val change = changes[ci++]
+                numerator += (change.tick - cursor) * tempo
+                cursor = change.tick
+                tempo = change.micros
+            }
+            timeAtTick[tick] = ((numerator + (tick - cursor) * tempo).toDouble() * 24_000.0 /
+                (ppq * 1_000_000.0)).roundToLong()
+        }
+        val leadingSamples = timeAtTick.getValue(firstTick)
+        return selectedNotes.mapIndexedNotNull { i, note ->
+            val start = timeAtTick.getValue(note.start) - leadingSamples
+            val end = timeAtTick.getValue(note.end) - leadingSamples
+            if (end > start) MidiPlaybackNote(i, note.pitch, start, end) else null
+        }.sortedBy { it.startSample }
+    }
+
+    /** Native Android MIDI audition: preserve the selected track/channel's program
+     * changes, sustain, pitch bends and percussion channel. Ignore MIDI volume,
+     * expression and note-on velocity; use the same velocity for all notes.
+     * Shift its first actual Note On to tick zero; tempo changes remain aligned.
+     * Unsupported vendor banks/SysEx are deliberately not forwarded: use GM sounds.
+     */
+    fun preparePartNativeMidi(partId: Int): ByteArray {
+        val part = parts.firstOrNull { it.id == partId }
+            ?: throw IllegalArgumentException("MIDIパートが見つかりません")
+        val firstTick = rawNotes.asSequence().filter { it.partId == partId && it.end > it.start }
+            .map { it.start }.minOrNull()
+            ?: throw IllegalArgumentException("試聴できる音符がありません")
+
+        data class Message(val tick: Long, val ordinal: Int, val data: ByteArray)
+        val tempos = ArrayList<Message>()
+        val channelEvents = ArrayList<Message>()
+        val rd = Reader(originalMidi)
+        require(rd.tag() == "MThd")
+        val headerSize = rd.u32()
+        rd.skip(2) // MIDI format
+        val tracks = rd.u16()
+        rd.skip(headerSize - 4)
+        var ordinal = 0
+        for (trackIndex in 0 until tracks) {
+            require(rd.tag() == "MTrk")
+            val size = rd.u32()
+            val limit = rd.pos + size
+            var tick = 0L
+            var runningStatus = -1
+            while (rd.pos < limit) {
+                tick += rd.vlq(limit)
+                val first = rd.peek(limit)
+                val status = if (first and 0x80 != 0) {
+                    val value = rd.u8(limit)
+                    if (value < 0xf0) runningStatus = value else runningStatus = -1
+                    value
+                } else runningStatus
+                when (status) {
+                    0xff -> {
+                        val meta = rd.u8(limit)
+                        val len = rd.vlq(limit).toInt()
+                        val payload = ByteArray(len) { rd.u8(limit).toByte() }
+                        if (meta == 0x51 && len == 3) {
+                            val event = byteArrayOf(0xff.toByte(), 0x51, 0x03) + payload
+                            tempos.add(Message(tick, ordinal++, event))
+                        }
+                    }
+                    0xf0, 0xf7 -> {
+                        val len = rd.vlq(limit).toInt()
+                        rd.skip(len) // Vendor SysEx: not guaranteed in Android's GM synth.
+                    }
+                    in 0x80..0xef -> {
+                        val command = status and 0xf0
+                        val channel = status and 15
+                        val a = rd.u8(limit)
+                        val b = if (command in 0xc0..0xd0) -1 else rd.u8(limit)
+                        if (trackIndex == part.track && channel == part.channel) {
+                            // Volume/expression (including fine resolution) are not auditioned.
+                            if (command == 0xb0 && a in listOf(7, 11, 39, 43)) continue
+                            val bytes = if (b < 0) byteArrayOf(status.toByte(), a.toByte())
+                                else byteArrayOf(status.toByte(), a.toByte(), b.toByte())
+                            // Force standard GM bank 0 instead of vendor-specific GS/XG banks.
+                            if (command == 0xb0 && a in listOf(0, 32)) bytes[2] = 0
+                            // Velocity zero is Note Off, not a quiet Note On.
+                            if (command == 0x90 && b > 0) bytes[2] = 100.toByte()
+                            if (command == 0x80) bytes[2] = 0
+                            val isNote = command == 0x90 || command == 0x80
+                            if (tick >= firstTick || !isNote) {
+                                channelEvents.add(Message(maxOf(0L, tick - firstTick), ordinal++, bytes))
+                            }
+                        }
+                    }
+                    else -> throw IllegalArgumentException("MIDIイベントが不正です")
+                }
+            }
+            require(rd.pos == limit)
+        }
+        // Preserve effective tempo at the trimmed beginning, not the tempo at tick 0.
+        val sortedTempos = tempos.sortedWith(compareBy<Message> { it.tick }.thenBy { it.ordinal })
+        val preTempo = sortedTempos.lastOrNull { it.tick <= firstTick }
+        val soloTempo = ArrayList<Message>()
+        if (preTempo != null) soloTempo.add(Message(0L, 0, preTempo.data))
+        for (t in sortedTempos) if (t.tick > firstTick)
+            soloTempo.add(Message(t.tick - firstTick, t.ordinal, t.data))
+
+        fun encodeTrack(events: List<Message>): ByteArray {
+            val result = ByteArrayOutputStream()
+            var prevTick = 0L
+            for (e in events.sortedWith(compareBy<Message> { it.tick }.thenBy { it.ordinal })) {
+                require(e.tick >= prevTick)
+                writeVlq(result, e.tick - prevTick)
+                result.write(e.data)
+                prevTick = e.tick
+            }
+            result.write(byteArrayOf(0, 0xff.toByte(), 0x2f, 0))
+            return result.toByteArray()
+        }
+        val out = ByteArrayOutputStream()
+        out.write("MThd".toByteArray(Charsets.US_ASCII))
+        writeInt32(out, 6)
+        writeInt16(out, 1) // format 1: tempo track + the selected channel
+        writeInt16(out, 2)
+        writeInt16(out, ppq)
+        for (events in listOf(soloTempo, channelEvents)) {
+            val data = encodeTrack(events)
+            out.write("MTrk".toByteArray(Charsets.US_ASCII))
+            writeInt32(out, data.size)
+            out.write(data)
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeInt16(out: ByteArrayOutputStream, value: Int) {
+        out.write((value ushr 8) and 255)
+        out.write(value and 255)
+    }
+
+    private fun writeInt32(out: ByteArrayOutputStream, value: Int) {
+        out.write((value ushr 24) and 255)
+        out.write((value ushr 16) and 255)
+        out.write((value ushr 8) and 255)
+        out.write(value and 255)
+    }
+
+    private fun writeVlq(out: ByteArrayOutputStream, value: Long) {
+        require(value in 0L..0x0fffffffL)
+        var shift = 21
+        while (shift > 0 && value < (1L shl shift)) shift -= 7
+        while (shift > 0) {
+            out.write((((value ushr shift) and 127L) or 128L).toInt())
+            shift -= 7
+        }
+        out.write((value and 127L).toInt())
+    }
+
+    companion object {
+        const val MIN_BOOST_DB = 1
+        const val MAX_BOOST_DB = 10
+        const val DEFAULT_BOOST_DB = 3
+
+        private const val MAX_FILE_BYTES = 8 * 1024 * 1024
+        private const val MAX_NOTES = 100_000
+
+        internal fun velocityAttackSamples(velocity: Int, noteLength: Long): Long {
+            val requested = (240.0 + (127 - velocity.coerceIn(1, 127)) * 1680.0 / 126.0).roundToLong()
+            return minOf(requested, noteLength / 2).coerceAtLeast(1L)
+        }
+
+        fun parse(bytes: ByteArray): MidiScore {
+            require(bytes.size in 14..MAX_FILE_BYTES) { "MIDIファイルは8MB以内にしてください" }
+            val rd = Reader(bytes)
+            require(rd.tag() == "MThd") { "標準MIDIファイル(.mid)ではありません" }
+            val headerLength = rd.u32()
+            require(headerLength in 6..1024 && headerLength <= rd.remaining()) { "MIDIヘッダーが不正です" }
+            val format = rd.u16()
+            require(format in 0..1) { "MIDI形式0・1のみ対応しています（形式2は非対応）" }
+            val trackCount = rd.u16()
+            require(trackCount in 1..128) { "MIDIトラック数が不正です" }
+            val division = rd.u16()
+            require(division in 1..0x7fff) { "SMPTE時間形式のMIDIは非対応です" }
+            rd.skip(headerLength - 6)
+            val tempParts = linkedMapOf<Pair<Int, Int>, MutableList<StampedNote>>()
+            val names = mutableMapOf<Int, String>()
+            val tempo = mutableListOf<Tempo>()
+            val meters = mutableListOf<Meter>()
+            val programs = mutableListOf<Program>()
+            var ordinal = 0
+            var globalEnd = 0L
+            for (track in 0 until trackCount) {
+                require(rd.tag() == "MTrk") { "MIDIトラックの構造が不正です" }
+                val size = rd.u32()
+                require(size >= 0 && size <= rd.remaining()) { "MIDIトラックが途中で切れています" }
+                val limit = rd.pos + size
+                data class NoteStart(val tick: Long, val velocity: Int)
+                val open = HashMap<Pair<Int, Int>, ArrayDeque<NoteStart>>()
+                var tick = 0L
+                var running = -1
+                while (rd.pos < limit) {
+                    tick += rd.vlq(limit)
+                    require(tick <= 1_000_000_000L) { "MIDI時間が大きすぎます" }
+                    val leading = rd.peek(limit)
+                    val status = if (leading and 0x80 != 0) {
+                        val value = rd.u8(limit)
+                        if (value < 0xf0) running = value else running = -1
+                        value
+                    } else {
+                        require(running in 0x80..0xef) { "MIDIのランニングステータスが不正です" }
+                        running
+                    }
+                    when (status) {
+                        0xff -> {
+                            val type = rd.u8(limit)
+                            val len = rd.vlq(limit).toInt()
+                            require(len >= 0 && len <= limit - rd.pos) { "MIDIメタイベントが不正です" }
+                            val begin = rd.pos
+                            if (type == 0x03) names[track] = String(bytes, begin, len, Charsets.UTF_8).take(48)
+                            if (type == 0x51 && len == 3) {
+                                val micros = ((bytes[begin].toInt() and 255) shl 16) or
+                                    ((bytes[begin + 1].toInt() and 255) shl 8) or (bytes[begin + 2].toInt() and 255)
+                                require(micros > 0) { "MIDIテンポが不正です" }
+                                tempo.add(Tempo(tick, micros, ordinal++))
+                            }
+                            if (type == 0x58 && len >= 2) {
+                                val beats = bytes[begin].toInt() and 255
+                                val power = bytes[begin + 1].toInt() and 255
+                                if (beats > 0 && power in 0..7) meters.add(Meter(tick, beats, power))
+                            }
+                            rd.skip(len)
+                        }
+                        0xf0, 0xf7 -> { val len = rd.vlq(limit).toInt(); require(len in 0..(limit-rd.pos)); rd.skip(len) }
+                        in 0x80..0xef -> {
+                            val command = status and 0xf0
+                            val channel = status and 15
+                            val a = rd.u8(limit)
+                            val b = if (command == 0xc0 || command == 0xd0) 0 else rd.u8(limit)
+                            if (command == 0xc0 && a in 0..127) programs.add(Program(track, channel, tick, a))
+                            if (command == 0x90 && b > 0) {
+                                open.getOrPut(channel to a) { ArrayDeque() }.addLast(NoteStart(tick, b))
+                            } else if (command == 0x80 || command == 0x90 && b == 0) {
+                                val start = open[channel to a]?.pollFirst()
+                                if (start != null && tick > start.tick) {
+                                    tempParts.getOrPut(track to channel) { mutableListOf() }
+                                        .add(StampedNote(a, start.tick, tick, start.velocity))
+                                }
+                            }
+                        }
+                        else -> error("非対応のMIDIイベント: 0x${status.toString(16)}")
+                    }
+                }
+                require(rd.pos == limit) { "MIDIトラック終端が不正です" }
+                globalEnd = maxOf(globalEnd, tick)
+                for ((key, starts) in open) for (start in starts) if (tick > start.tick) {
+                    tempParts.getOrPut(track to key.first) { mutableListOf() }
+                        .add(StampedNote(key.second, start.tick, tick, start.velocity))
+                }
+            }
+            val parts = mutableListOf<MidiPart>()
+            val notes = mutableListOf<RawNote>()
+            for ((key, list) in tempParts) {
+                require(notes.size + list.size <= MAX_NOTES) { "MIDI音符が多すぎます" }
+                val id = parts.size
+                val label = names[key.first]?.ifBlank { "パート${key.first + 1}" }
+                    ?: "パート${key.first + 1}"
+                parts.add(MidiPart(id, key.first, key.second, label, list.size))
+                for (n in list) notes.add(RawNote(id, n.pitch, n.start, n.end, n.velocity))
+            }
+            require(parts.isNotEmpty()) { "音符が含まれていないMIDIです" }
+            return MidiScore(parts, notes, tempo, meters, programs, division, globalEnd,
+                bytes.copyOf())
+        }
+    }
+
+    private class Reader(val data: ByteArray) {
+        var pos = 0
+        fun remaining() = data.size - pos
+        fun skip(n: Int) { require(n >= 0 && n <= remaining()); pos += n }
+        fun u8(limit: Int = data.size): Int { require(pos < limit); return data[pos++].toInt() and 255 }
+        fun peek(limit: Int): Int { require(pos < limit); return data[pos].toInt() and 255 }
+        fun u16(): Int = (u8() shl 8) or u8()
+        fun u32(): Int { val n = (u8().toLong() shl 24) or (u8().toLong() shl 16) or
+            (u8().toLong() shl 8) or u8().toLong(); require(n <= Int.MAX_VALUE); return n.toInt() }
+        fun tag(): String { require(remaining() >= 4); val s = String(data, pos, 4, Charsets.US_ASCII); pos += 4; return s }
+        fun vlq(limit: Int): Long {
+            var value = 0L
+            repeat(4) { i ->
+                val b = u8(limit)
+                value = (value shl 7) or (b and 127).toLong()
+                if (b and 128 == 0) return value
+                require(i < 3) { "MIDI可変長数が不正です" }
+            }
+            error("不正なMIDI可変長数")
+        }
+    }
+}

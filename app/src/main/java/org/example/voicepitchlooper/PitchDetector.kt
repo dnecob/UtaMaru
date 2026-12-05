@@ -3,17 +3,27 @@ package org.example.voicepitchlooper
 import kotlin.math.sqrt
 
 /** Lightweight YIN-like fundamental frequency detector, 12kHz analysis, about 85ms window. */
-class PitchDetector {
-    private val analysisRate = 12_000.0
-    private val windowSize = 1024
-    private val downsampleFactor = 2
-    private val ring = FloatArray(2048)
+class PitchDetector(
+    private val downsampleFactor: Int = 2,
+    private val minHz: Double = 70.0,
+    private val maxHz: Double = 1000.0,
+    private val analysisRate: Double = 12_000.0
+) {
+    init {
+        require(downsampleFactor == 2 || downsampleFactor == 4)
+        require(minHz in 30.0..70.0 && maxHz in 1000.0..2000.0)
+        require(analysisRate == 12_000.0 || analysisRate == 24_000.0)
+    }
+    private val windowSize = (1024 * analysisRate / 12_000.0).toInt()
+    private val ring = FloatArray(windowSize * 2)
     private var next = 0
     private var filled = 0
     private var accumulator = 0.0f
     private var decimationCounter = 0
     private val window = FloatArray(windowSize)
-    private val yin = DoubleArray(172)
+    private val minLag = (analysisRate / maxHz).toInt()
+    private val maxLag = (analysisRate / minHz).toInt()
+    private val yin = DoubleArray(maxLag + 1)
 
     fun push(samples: ShortArray, length: Int) {
         for (n in 0 until length) {
@@ -39,8 +49,6 @@ class PitchDetector {
         }
         if (sqrt(sumSquares / windowSize) < 0.006) return null
 
-        val minLag = 12          // 1000 Hz
-        val maxLag = 171         // ~70 Hz
         val compareLength = windowSize - maxLag
         yin[0] = 1.0
         var sumDifferences = 0.0
@@ -75,6 +83,6 @@ class PitchDetector {
         val correction = if (kotlin.math.abs(denom) < 1e-9) 0.0
                          else ((a - c) / (2.0 * denom)).coerceIn(-1.0, 1.0)
         val hz = analysisRate / (lag + correction)
-        return hz.takeIf { it in 70.0..1000.0 }
+        return hz.takeIf { it in minHz..maxHz }
     }
 }

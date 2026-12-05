@@ -1,6 +1,7 @@
 package org.example.voicepitchlooper
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioDeviceInfo
@@ -13,12 +14,14 @@ import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.math.max
+import kotlin.math.roundToInt
 import java.util.ArrayDeque
 
 enum class OutputTarget { ANDROID, PC }
 
 /** Prototype pipeline. Only one destination per run: Android media output or a PC TCP receiver. */
 class AudioEngine(
+    private val context: Context,
     private val onStatus: (AudioStatus) -> Unit,
     private val onError: (String) -> Unit,
     private val onStopped: () -> Unit
@@ -28,12 +31,14 @@ class AudioEngine(
         const val PC_PORT = 50005
         const val RECEIVER_NOT_STARTED = "受信プログラム(WindowsReceiver)を起動し、PCとの接続（USBまたはWi-Fi）も確認してください。"
         private const val FRAME = 960  // exactly 20 ms of 48kHz mono PCM
-        private const val ENGINE_FRAME = 480 // 20 ms at 24kHz
+        private const val NATIVE_FRAME = 480 // 20 ms for native 24kHz engines only
         // Output noise-gate envelope, shared by Standard, PSOLA, Rubber Band and raw mic.
         // Timings are sample-accurate; no need to round the release constant to FRAME (20 ms).
         private const val VOICE_GATE_HOLD_MS = 100
         private const val VOICE_GATE_RELEASE_TAU_MS = 30.0
         private const val SCORE_STARTUP_GRACE_MS = 300L
+        // Score-based voice conversion initial timing offset; ten 20ms PCM frames.
+        private const val SCORE_DELAY_SAMPLES = RATE * 200L / 1000L
     }
 
     data class AudioStatus(
@@ -46,12 +51,15 @@ class AudioEngine(
         val qualityMode: String,
         val noiseGate: String,
         val naturalVoice: String,
-        val routedToPhoneSpeaker: Boolean = false
+        val routedToPhoneSpeaker: Boolean = false,
+        val perfSummary: String = "計測開始から5秒後に表示",
+        val inputVoiceDetected: Boolean = false,
+        val perfRevision: Int = 0
     )
 
     @Volatile private var running = false
     @Volatile private var outputBoostDb = 0
-    @Volatile private var scoreHighPassPercent = 50
+    @Volatile private var scoreHighPassPercent = 0
 
     /** Common score-relative high-pass; 0% is OFF, 5..90% in 5% steps. */
     fun setScoreHighPassPercent(value: Int) {
@@ -68,20 +76,27 @@ class AudioEngine(
     @Volatile private var activeCapture: VoiceInputLookahead? = null
 
     @Synchronized
-    fun start(notes: List<ScoreNote>, bpm: Int, voiceMode: Boolean,
+    internal fun start(notes: List<ScoreNote>, bpm: Int, voiceMode: Boolean,
               outputTarget: OutputTarget = OutputTarget.ANDROID, pcHost: String = "127.0.0.1",
               voiceEngine: VoiceEngine = VoiceEngine.STANDARD, noiseGateEnabled: Boolean = true,
               noiseGateThresholdPercent: Int = 100,
               restMode: RestPlaybackMode = RestPlaybackMode.HOLD_LAST,
               pauseScoreOnSilence: Boolean = true,
-              maxPitchRatio: Double = 3.5, minPitchRatio: Double = 0.5,
+              maxPitchRatio: Double = 7.0, minPitchRatio: Double = 0.5,
               nearUnityEnabled: Boolean = false, originalMonitor: Boolean = false,
-              directMic: Boolean = false) {
+              directMic: Boolean = false,
+              midiPlan: MidiPlaybackPlan? = null,
+              cpuAffinityMode: DspCpuAffinity.Mode = DspCpuAffinity.Mode.BIG,
+              midiVelocityFadeInEnabled: Boolean = false,
+              shortGapLegatoEnabled: Boolean = false) {
         check(worker?.isAlive != true) { "音声処理の停止中です。もう一度試してください。" }
-        require((notes.isNotEmpty() || (voiceMode && directMic)) && bpm in 30..500)
+        require((notes.isNotEmpty() || (voiceMode && directMic) || midiPlan != null) && bpm in ScoreParser.MIN_BPM..500)
+        require(midiPlan != null || directMic || bpm <= ScoreParser.MAX_BPM)
         require(!directMic || voiceMode) { "生マイクは音声入力モードのみ有効です" }
-        PitchRange(minPitchRatio, maxPitchRatio) // validate before starting worker
+        require(midiPlan == null || (voiceMode && !directMic &&
+            voiceEngine == VoiceEngine.IMPROVED)) { "MIDI和音変換はPSOLA風エンジンでのみ対応します" }
         require(noiseGateThresholdPercent in 50..300)
+        PitchRange(minPitchRatio, maxPitchRatio) // validate before starting worker
         if (voiceMode && !directMic &&
             voiceEngine.usesPitchEngine24()) {
             check(PitchEngine24Native.isAvailable) {
@@ -93,8 +108,10 @@ class AudioEngine(
         worker = Thread {
             try {
                 runAudio(notes, bpm, voiceMode, outputTarget, pcHost, voiceEngine,
-                    noiseGateEnabled, noiseGateThresholdPercent, restMode, pauseScoreOnSilence, maxPitchRatio, minPitchRatio,
-                    nearUnityEnabled, originalMonitor, directMic)
+                    noiseGateEnabled, noiseGateThresholdPercent, restMode, pauseScoreOnSilence,
+                    maxPitchRatio, minPitchRatio,
+                    nearUnityEnabled, originalMonitor, directMic, midiPlan, cpuAffinityMode,
+                    midiVelocityFadeInEnabled, shortGapLegatoEnabled)
             } catch (e: Exception) {
                 if (running) {
                     // A refused TCP connection means nothing is listening at the
@@ -125,7 +142,9 @@ class AudioEngine(
                          pauseScoreOnSilence: Boolean,
                          maxPitchRatio: Double, minPitchRatio: Double,
                          nearUnityEnabled: Boolean, originalMonitor: Boolean,
-                         directMic: Boolean) {
+                         directMic: Boolean, midiPlan: MidiPlaybackPlan?,
+                         cpuAffinityMode: DspCpuAffinity.Mode, midiVelocityFadeInEnabled: Boolean,
+                         shortGapLegatoEnabled: Boolean) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var track: AudioTrack? = null
         var record: AudioRecord? = null
@@ -176,10 +195,17 @@ class AudioEngine(
             }
             // 生マイクでは音程検出・変換・楽譜処理を起動しない。
             // ノイズゲートだけは共通のON/OFF設定に従って使用する。
-            val rateBridge = if (voiceMode && !directMic) VoiceRateBridge24() else null
-            val detector = if (voiceMode && !directMic) PitchDetector() else null
-            val improvedShifter = if (voiceMode && !directMic && voiceEngine == VoiceEngine.IMPROVED)
-                PitchShifter(maxPitchRatio, minPitchRatio) else null
+            val nativeRate = voiceMode && !directMic && voiceEngine.usesPitchEngine24()
+            val rateBridge = if (nativeRate) VoiceRateBridge24() else null
+            val engineFrame = if (nativeRate) NATIVE_FRAME else FRAME
+            val detector = if (voiceMode && !directMic) PitchDetector(if (nativeRate) 2 else 4) else null
+            val improvedShifter = if (voiceMode && !directMic &&
+                voiceEngine == VoiceEngine.IMPROVED && midiPlan == null)
+                PitchShifter(maxPitchRatio, minPitchRatio,
+                    enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled) else null
+            val midiBank = midiPlan?.let { MidiPitchBank(it, maxPitchRatio, minPitchRatio,
+                enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled,
+                velocityFadeInEnabled = midiVelocityFadeInEnabled) }
             val previousShifter = if (voiceMode && !directMic && voiceEngine == VoiceEngine.STANDARD)
                 LegacyPitchShifter(maxPitchRatio, minPitchRatio) else null
             if (voiceMode && !directMic &&
@@ -228,12 +254,16 @@ class AudioEngine(
             val scoreStartupGraceSamples = RATE * SCORE_STARTUP_GRACE_MS / 1000L
             // Wet/dry latency is known to be 8192 samples in the two Kotlin
             // shifters. Rubber Band has its own variable internal delay.
-            val naturalBypass = if (voiceMode && !directMic && native24 == null)
+            val naturalBypass = if (voiceMode && !directMic && native24 == null &&
+                midiPlan == null)
                 NaturalVoiceBypass(dryLevel = if (voiceEngine == VoiceEngine.STANDARD) 0.82 else 0.90)
                 else null
+            // Preserve delayed-dry RMS matching for single-note and MIDI output.
             val restMixer = if (voiceMode && !directMic) RestOutputMixer(
                 delaySamples = if (native24 != null) PitchEngine24Native.OUTPUT_DELAY_48K else 8192,
-                matchImprovedLevel = voiceEngine != VoiceEngine.STANDARD) else null
+                // MIDI uses fixed per-part balance. Overall matching is shared by all voices.
+                matchImprovedLevel = midiPlan != null || voiceEngine != VoiceEngine.STANDARD,
+                uncappedChordGain = midiPlan != null) else null
             val heldNotes = if (voiceMode && !directMic && restMode == RestPlaybackMode.HOLD_LAST)
                 RestPlaybackPlan.holdLast(notes) else notes
             // Rest-skipping applies only to live pitch conversion, not score
@@ -245,14 +275,20 @@ class AudioEngine(
             inputLookahead = if (voiceMode) VoiceInputLookahead(FRAME, 3) else null
             activeCapture = inputLookahead
             var captured = ShortArray(FRAME)
-            var captured24 = ShortArray(ENGINE_FRAME)
+            var engineInput = ShortArray(engineFrame)
             val rawNote = ScoreNote("—", null)
             val networkFrame = ByteArray(FRAME * 2)
-            val outputBooster = OutputBoostProcessor()
-            // Shared score-relative high-pass after rest mixing, before final gain.
-            // The filter runs at 48kHz for all 4 pitch-conversion engines.
-            // Direct mic, dry original monitoring, and score test tones bypass it.
-            val scoreHighPass = if (voiceMode && !directMic) ScoreHighPass() else null
+            val midiPcmOutput = if (midiBank != null) ShortArray(FRAME) else null
+            // The shared gain envelope preserves smooth changes when the user
+            // toggles the manual boost during live audio. At 0 dB the manual
+            // OutputBoostProcessor is never invoked: only upward-pitch
+            // loudness compensation (when needed) runs.
+            val outputGainEnvelope = OutputGainEnvelope()
+            val highPitchAmplifier = HighPitchGainProcessor(outputGainEnvelope)
+            val outputBooster = OutputBoostProcessor(outputGainEnvelope)
+            // Single-note and MIDI HPF operate at 48kHz.
+            val scoreHighPass = if (voiceMode && !directMic && midiPlan == null)
+                ScoreHighPass() else null
             // Score note changes lead engine output by its conversion latency.
             // Each 20ms note entry follows the audio through the corresponding
             // shifter: ~171ms (9 frames) Kotlin engines; 200ms (10) native.
@@ -274,9 +310,12 @@ class AudioEngine(
             val testSynth = if (voiceMode) null else ScoreToneSynth(notes, bpm, RATE)
             // Advance the score using the actual PCM sample clock, not wall time.
             // This keeps all notes equally long even when audio/network writes block.
-            val samplesPerStep = RATE * 60.0 / bpm
+            val samplesPerStep = RATE * 60.0 / (bpm * ScoreParser.SLOTS_PER_QUARTER)
             val startNs = System.nanoTime()
             var lastStatusNs = 0L
+            // Wall-time profiling excludes waiting for the microphone frame.
+            // Only counters are updated per frame; display formatting is every 5s.
+            val perf = AudioPerfMeter()
             record?.startRecording()
             if (record != null) {
                 val microphone = record!!
@@ -291,7 +330,8 @@ class AudioEngine(
                             var filled = 0
                             var zeroReads = 0
                             while (running && filled < FRAME) {
-                                val read = microphone.read(frame, filled, FRAME - filled,
+                                val requested = FRAME - filled
+                                val read = microphone.read(frame, filled, requested,
                                     AudioRecord.READ_BLOCKING)
                                 if (read < 0) error("マイクの読み取りエラー: $read")
                                 if (read == 0) {
@@ -301,7 +341,9 @@ class AudioEngine(
                                 zeroReads = 0
                                 filled += read
                             }
-                            if (running && filled == FRAME) micBuffer.enqueue(frame)
+                            if (running && filled == FRAME) {
+                                micBuffer.enqueue(frame)
+                            }
                         }
                     } catch (e: Exception) {
                         if (running) micBuffer.fail(e)
@@ -315,24 +357,40 @@ class AudioEngine(
                 }.apply { name = "UtaMaruMicInput"; start() }
             }
             track?.play()
+            if (voiceMode && !directMic) DspCpuAffinity.applyToCurrentThread(cpuAffinityMode)
             while (running) {
+
                 val count: Int
                 var bufferedInputRms = 0.0
                 var upcomingInputRms = 0.0
+
+                val dspStartNs: Long
+
                 if (voiceMode) {
                     // Continuous producer/consumer buffer is shared by direct
                     // mic and all pitch engines, for phone and PC outputs.
+
                     val inputFrame = inputLookahead!!.take() ?: break
+
                     captured = inputFrame.samples
                     bufferedInputRms = inputFrame.rms
                     upcomingInputRms = inputFrame.futurePeakRms
                     count = FRAME
+                    dspStartNs = System.nanoTime()
+
                     if (!directMic) {
-                        captured24 = rateBridge!!.downsample(captured)
-                        detector!!.push(captured24, ENGINE_FRAME)
+
+                        engineInput = rateBridge?.downsample(captured) ?: captured
+
                     }
                 } else {
                     count = FRAME
+                    dspStartNs = System.nanoTime()
+
+                }
+
+                if (voiceMode && !directMic) {
+                    detector!!.push(engineInput, engineFrame)
                 }
                 val now = System.nanoTime()
                 if (voiceMode && !directMic && sampleCount % (FRAME * 3) == 0L) {
@@ -344,6 +402,7 @@ class AudioEngine(
                         lastPitchNs = now
                     }
                 }
+
                 val trackedPitch = lastPitch?.takeIf { now - lastPitchNs < 400_000_000L }
                 // Input RMS is evaluated once per microphone frame. No extra
                 // pitch analysis is needed for the pause-on-silence option.
@@ -370,12 +429,22 @@ class AudioEngine(
                 if (pauseScoreClock && scoreVoice) scoreVoiceHoldFrames = 5
                 val advanceScore = !pauseScoreClock ||
                     (!scoreStartupGrace && scoreVoiceHoldFrames > 0)
-                val scoreClock = if (pauseScoreClock) scoreSampleCount else sampleCount
+                val rawScoreClock = if (pauseScoreClock) scoreSampleCount else sampleCount
+                // Apply the same startup hold to staff and MIDI voice conversion.
+                // Test tones/raw mic stay unchanged. Subtract before loop indexing
+                // so later loops do not reapply the delay.
+                val scoreDelay = if (voiceMode && !directMic) SCORE_DELAY_SAMPLES else 0L
+                val scoreClock = (rawScoreClock - scoreDelay).coerceAtLeast(0L)
+                val advanceTimeline = advanceScore && rawScoreClock >= scoreDelay
                 // The raw-microphone path does not use score timing or rest logic.
                 // Keep those computations exclusively in score-based modes.
                 val note: ScoreNote
                 val targetNote: ScoreNote
                 if (directMic) {
+                    note = rawNote
+                    targetNote = rawNote
+                } else if (midiBank != null) {
+                    // MIDI timing and rests are managed by the precompiled event timeline.
                     note = rawNote
                     targetNote = rawNote
                 } else {
@@ -394,18 +463,33 @@ class AudioEngine(
                     targetNote = heldNotes[noteIndex]
                 }
                 val output: ShortArray
+                var midiWide: DoubleArray? = null
                 val ratio: Double?
                 if (voiceMode) {
-                    if (!directMic && trackedPitch != null && targetNote.frequency != null)
-                        lastRatio = (targetNote.frequency / trackedPitch).coerceIn(minPitchRatio, maxPitchRatio)
-                    ratio = if (!directMic && trackedPitch != null && targetNote.frequency != null) lastRatio else null
-                    output = if (directMic) captured else {
-                        val shifted24 = when (voiceEngine) {
-                        VoiceEngine.IMPROVED -> improvedShifter!!.process(captured24, ENGINE_FRAME, lastRatio,
+                    if (!directMic && midiBank == null && trackedPitch != null &&
+                        targetNote.frequency != null) {
+                        val requiredRatio = targetNote.frequency / trackedPitch
+                        perf.recordRequiredRatio(requiredRatio)
+                        lastRatio = requiredRatio.coerceIn(minPitchRatio, maxPitchRatio)
+                    }
+                    ratio = if (!directMic && midiBank == null && trackedPitch != null &&
+                        targetNote.frequency != null) lastRatio else null
+                    output = if (directMic) captured else if (midiBank != null) {
+                        val bankOutput = midiBank.render(engineInput, engineFrame, scoreClock,
+                            advanceTimeline, trackedPitch, minPitchRatio, maxPitchRatio, scoreHighPassPercent,
+                            upcomingInputRms)
+                        perf.recordRequiredRatios(midiBank.minRequiredRatio, midiBank.maxRequiredRatio)
+                        midiWide = bankOutput
+                        midiPcmOutput!!
+                    } else {
+                        val shifted = when (voiceEngine) {
+                        VoiceEngine.IMPROVED -> improvedShifter!!.process(engineInput, engineFrame, lastRatio,
                             mute = targetNote.frequency == null,
                             inputFundamentalHz = trackedPitch,
-                            suppressRawFallback = !nearUnityEnabled && !originalMonitor)
-                        VoiceEngine.STANDARD -> previousShifter!!.process(captured24, ENGINE_FRAME, lastRatio,
+                            suppressRawFallback = !nearUnityEnabled && !originalMonitor,
+                            legatoAllowed = note.frequency != null,
+                            upcomingInputRms = upcomingInputRms)
+                        VoiceEngine.STANDARD -> previousShifter!!.process(engineInput, engineFrame, lastRatio,
                             // With the gate enabled, let clear speech onsets
                             // through even while YIN collects its first period.
                             // The old behaviour is unchanged when gate is OFF.
@@ -413,9 +497,10 @@ class AudioEngine(
                                 (trackedPitch == null && !gateVoice),
                             inputFundamentalHz = trackedPitch)
                         VoiceEngine.RUBBER_BAND, VoiceEngine.SIGNALSMITH ->
-                            native24!!.process(captured24, lastRatio)
+                            native24!!.process(engineInput, lastRatio)
                         }
-                        rateBridge!!.upsample(shifted24)
+
+                        rateBridge?.upsample(shifted) ?: shifted
                     }
                 } else {
                     ratio = null
@@ -449,18 +534,28 @@ class AudioEngine(
                         kotlin.math.sqrt(sumSquares / count)
                     }
                     voiceDetected = trackedPitch != null && rms >= 0.008
-                    gate?.process(output, count, voiceDetected = gateVoice)
+                    if (midiWide != null) gate?.process(midiWide, count, voiceDetected = gateVoice,
+                        levelReference = midiBank?.levelReference)
+                    else gate?.process(output, count, voiceDetected = gateVoice)
                     // Preserve the old stricter pitch-qualified detection for
                     // dry/wet volume matching; do not pump up unpitched noise.
                     // Rest selection is relevant only to pitch-converted voice.
                     val restSelection = when {
+                        midiBank != null -> when {
+                            midiBank.activeCount() > 0 -> RestOutputMixer.Selection.SHIFTED
+                            restMode == RestPlaybackMode.RAW_VOICE -> RestOutputMixer.Selection.RAW
+                            else -> RestOutputMixer.Selection.SILENCE
+                        }
                         note.frequency != null || restMode == RestPlaybackMode.HOLD_LAST ->
                             RestOutputMixer.Selection.SHIFTED
                         restMode == RestPlaybackMode.RAW_VOICE -> RestOutputMixer.Selection.RAW
                         else -> RestOutputMixer.Selection.SILENCE
                     }
-                    restMixer!!.mix(output, captured, count, restSelection,
-                        voiceDetected = voiceDetected)
+                    // Preserve delayed dry/wet RMS reference. SHIFTED adds no dry audio.
+                    if (midiWide != null) restMixer!!.mix(midiWide, captured, count,
+                        restSelection, voiceDetected = voiceDetected, levelReference = midiBank?.levelReference)
+                    else restMixer!!.mix(output, captured, count,
+                        restSelection, voiceDetected = voiceDetected)
                 }
                 // Keep score-note delay history advancing even while HPF is OFF;
                 // the output note must still align if the slider is enabled later.
@@ -479,17 +574,40 @@ class AudioEngine(
                             hpPercent)
                     }
                 }
-                // The pitch-dependent auto gain and manual boost continue to
-                // share the existing ONE final peak limiter for phone and PC.
                 // Auto-compensate loudness lost on UPWARD pitch shifts only.
-                // Do not boost raw mic, test tone, original-voice monitor or
-                // an unshifted/raw-rest path. HOLD_LAST rests still have a note.
+                // Do not apply this to raw mic, test tones, original monitoring
+                // (MIDI voices receive their per-note gain before mixing).
+                // HOLD_LAST rests may still have a pitched voice.
                 val automaticGainRatio = if (voiceMode && !directMic && !originalMonitor &&
+                    midiBank == null &&
                     (note.frequency != null || restMode == RestPlaybackMode.HOLD_LAST)) ratio
                     else null
-                // Both gains are combined and peak-limited once at the final
-                // common output point, for phone playback and PC transmission.
-                outputBooster.process(output, count, outputBoostDb, automaticGainRatio)
+                val boostDb = outputBoostDb // one volatile read per output frame
+                if (boostDb > 0) {
+                    // Positive manual boost: combined automatic and manual gain.
+                    // Gain is not peak-limited; PCM conversion saturates at 16-bit bounds.
+                    if (midiWide != null) outputBooster.process(midiWide, count, boostDb, automaticGainRatio)
+                    else outputBooster.process(output, count, boostDb, automaticGainRatio)
+                } else if ((automaticGainRatio != null && automaticGainRatio.isFinite() &&
+                        automaticGainRatio > 1.0) || outputGainEnvelope.needsRelease()) {
+                    // 0 dB: NEVER invoke OutputBoostProcessor. The independent
+                    // high-pitch amplifier handles upward shifts, plus smooth
+                    // release of any gain left when the slider just returned to 0.
+                    // A stable unshifted 0 dB frame skips both gain routines.
+                    if (midiWide != null) highPitchAmplifier.process(midiWide, count, automaticGainRatio)
+                    else highPitchAmplifier.process(output, count, automaticGainRatio)
+                }
+
+                // MIDI: the first PCM16 conversion after synthesis and mixing.
+                // No limiter or normalization; saturate only at the actual output boundary.
+                if (midiWide != null) {
+                    for (i in 0 until count) {
+                        val sample = midiWide[i]
+                        output[i] = if (sample.isNaN()) 0 else sample.roundToInt()
+                            .coerceIn(-32768, 32767).toShort()
+                    }
+                }
+                val beforeWriteNs = System.nanoTime()
                 if (outputTarget == OutputTarget.ANDROID) {
                     var offset = 0
                     while (running && offset < count) {
@@ -513,12 +631,17 @@ class AudioEngine(
                         if (remainingMs > 0) Thread.sleep(remainingMs.coerceAtMost(100L))
                     }
                 }
+                if (voiceMode) {
+                    perf.addFrame(beforeWriteNs - dspStartNs)
+                }
                 if (pauseScoreClock) {
                     if (advanceScore) scoreSampleCount += count
                     if (!scoreVoice && scoreVoiceHoldFrames > 0) scoreVoiceHoldFrames--
                 }
                 sampleCount += count
-                if (now - lastStatusNs > 150_000_000L) {
+                // One lightweight UI status every 100ms; the expensive metrics
+                // snapshot itself is updated only every five seconds.
+                if (now - lastStatusNs >= 100_000_000L) {
                     val routedDevices = if (outputTarget == OutputTarget.ANDROID &&
                         Build.VERSION.SDK_INT >= 36) track?.routedDevices.orEmpty() else
                         listOfNotNull(track?.routedDevice)
@@ -529,22 +652,33 @@ class AudioEngine(
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
                         it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER_SAFE
                     }
-                    val shownNote = if (voiceMode && !directMic && note.frequency == null &&
+                    val shownNote = if (midiBank != null) midiBank.activeCaption()
+                        else if (voiceMode && !directMic && note.frequency == null &&
                         restMode == RestPlaybackMode.HOLD_LAST)
                         "休符 → ${targetNote.label}を継続" else note.label
                     onStatus(AudioStatus(shownNote,
                         if (voiceMode && !directMic) targetNote.frequency else if (!voiceMode) note.frequency else null,
                         if (voiceMode && !directMic) trackedPitch else null,
                         ratio, route,
-                        if (directMic) "生マイク" else if (voiceMode) "マイク変換" else "テスト音",
-                        if (directMic) "無変換" else voiceEngine.caption,
+                        if (midiBank != null) "MIDI（${midiPlan!!.partCount}パート）" else
+                            if (directMic) "生マイク" else if (voiceMode) "マイク変換" else "テスト音",
+                        if (midiBank != null) "PSOLA風×${midiPlan!!.peakVoices}" else
+                            if (directMic) "無変換" else voiceEngine.caption,
                         if (gate == null) "OFF" else "ON",
+                        if (midiBank != null) "MIDIの音符・休符に追従" else
                         if (directMic) "音声加工なし" else when {
                             naturalBypass == null -> "24kHzネイティブエンジン対象外"
                             originalMonitor -> "原音比較"
                             nearUnityEnabled -> "自然声優先"
                             else -> "従来処理"
-                        }, internalSpeaker))
+                        }, internalSpeaker,
+                        if (voiceMode) perf.monitorText else "テスト音は計測対象外",
+                        inputVoiceDetected = if (voiceMode) {
+                            if (gate != null) gateVoice
+                            else if (directMic) inputRms >= 0.006
+                            else (trackedPitch != null && inputRms >= 0.008) || inputRms >= 0.015
+                        } else false,
+                        perfRevision = perf.monitorRevision))
                     lastStatusNs = now
                 }
             }

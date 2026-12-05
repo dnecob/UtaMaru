@@ -33,11 +33,21 @@ internal class VoiceInputLookahead(
     /** Called only by the microphone capture thread. */
     fun enqueue(samples: ShortArray) {
         require(samples.size == frameSamples) { "Microphone frame must be complete" }
+        // Use AC RMS for voice activity, not raw RMS including DC offset.
+        // Some AudioRecord devices emit a startup DC transient (~1s) that can
+        // exceed the tuned gate threshold even when no voice is present.
+        // Subtracting the per-frame mean removes the non-audible DC component
+        // without modifying the PCM samples, gate thresholds or timing.
+        // The same AC RMS is used for both the current frame and lookahead.
         var sum = 0.0
+        var sumSquares = 0.0
         for (sample in samples) {
             val normalized = sample.toDouble() / 32768.0
-            sum += normalized * normalized
+            sum += normalized
+            sumSquares += normalized * normalized
         }
+        val mean = sum / frameSamples
+        val acRms = sqrt((sumSquares / frameSamples - mean * mean).coerceAtLeast(0.0))
         synchronized(lock) {
             if (finished) return
             // When output stalls, keep latency bounded and preserve the latest
@@ -46,7 +56,7 @@ internal class VoiceInputLookahead(
                 pending.removeFirst()
                 droppedFrames++
             }
-            pending.addLast(Entry(samples, sqrt(sum / frameSamples)))
+            pending.addLast(Entry(samples, acRms))
             lock.notifyAll()
         }
     }

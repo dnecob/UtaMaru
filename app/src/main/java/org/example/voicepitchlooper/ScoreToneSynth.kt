@@ -17,25 +17,37 @@ class ScoreToneSynth(
     initialBeat: Int = 0
 ) {
     private val score = notes.toList()
-    private val beatDenominator = sampleRate * 60L
+    private val beatDenominator = sampleRate * 60L / ScoreParser.SLOTS_PER_QUARTER
     private val weights = DoubleArray(10)
+    private val runStart = IntArray(score.size)
+    private val runEnd = IntArray(score.size)
+    private val startSlot = initialBeat
     private var weightSum = 1.0
     private var previousBeat = -1
     private var samplePosition = 0L
     private var phase = 0.0
-    private val fadeFraction = 0.006 * bpm / 60.0
+    private val fadeFraction = 0.006 * bpm * ScoreParser.SLOTS_PER_QUARTER / 60.0
 
     init {
         require(score.isNotEmpty())
-        require(bpm in 30..500 && sampleRate > 0)
+        require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && sampleRate > 0)
         require(initialBeat in score.indices)
         // Seek to the first sample belonging to the requested beat. Using the
         // same integer beat clock keeps timing aligned after seeking and looping.
         samplePosition = (initialBeat.toLong() * beatDenominator + bpm - 1) / bpm
+        for (i in score.indices) runStart[i] = if (i > 0 && score[i].frequency == score[i - 1].frequency) runStart[i - 1] else i
+        for (i in score.indices.reversed()) runEnd[i] = if (i < score.lastIndex && score[i].frequency == score[i + 1].frequency) runEnd[i + 1] else i + 1
     }
 
     val sampleCount: Long get() = samplePosition
     val currentBeat: Int get() = beatAt(samplePosition)
+    // Fractional slot for the UI only; the sample clock and render path are unchanged.
+    val currentPosition: Double get() = positionAtSample(samplePosition)
+
+    fun positionAtSample(sample: Long): Double {
+        val cycle = beatDenominator * score.size
+        return ((sample * bpm) % cycle).toDouble() / beatDenominator
+    }
 
     fun beatAt(sample: Long): Int =
         (((sample.coerceAtLeast(0L) * bpm) / beatDenominator) % score.size).toInt()
@@ -66,8 +78,10 @@ class ScoreToneSynth(
                 val beatPart = (samplePosition * bpm % beatDenominator).toDouble() /
                     beatDenominator.toDouble()
                 // Short predictable fades prevent clicks while preserving the actual beat length.
-                val envelope = min(1.0, min(beatPart / fadeFraction,
-                    (1.0 - beatPart) / fadeFraction)).coerceAtLeast(0.0)
+                val firstCycle = samplePosition * bpm / beatDenominator < score.size
+                val start = if (firstCycle) maxOf(startSlot, runStart[beat]) else runStart[beat]
+                val envelope = min(1.0, min((beat - start + beatPart) / fadeFraction,
+                    (runEnd[beat] - beat - beatPart) / fadeFraction)).coerceAtLeast(0.0)
                 phase += 2.0 * PI * hz / sampleRate
                 if (phase >= 2.0 * PI) phase -= 2.0 * PI
                 var wave = 0.0

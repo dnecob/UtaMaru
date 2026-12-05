@@ -3,9 +3,9 @@
     <string name="app_name">UtaMaru</string>
     <string name="ui_001">Android 12+ | PC microphone · Beta 0.8.7.21</string>
     <string name="ui_002">Edit score</string>
-    <string name="ui_003">Example: D3A3F# GB3G3G (space = 1-beat rest, # = sharp, number = octave)</string>
+    <string name="ui_003">Example: D3A3F# GB3G3GF#4E4D4 A3B3C#4D4 (one note = sixteenth note, space = sixteenth rest, # = sharp, number = octave)</string>
     <string name="ui_004">♫ Edit on staff</string>
-    <string name="ui_005">Drag vertically by semitone; 1-second preview. Starts with 2 bars; you can add more.</string>
+    <string name="ui_005">Drag vertically by semitone; 1-second preview. Starts with 1 bar; you can add more.</string>
     <string name="ui_006">Score presets (up to 3)</string>
     <string name="ui_007">Tap a saved song to load it</string>
     <string name="ui_008">Save current score and BPM as a preset</string>
@@ -15,13 +15,11 @@
     <string name="ui_012">Improved Sound (Recommended · PSOLA-like)</string>
     <string name="ui_013">Rubber Band (formant preservation)</string>
     <string name="ui_014">Rubber Band (not installed; setup required)</string>
-    <string name="ui_015">Switch engines only while stopped.</string>
+    <string name="ui_015">Switch engines only while stopped. MIDI voice conversion uses Improved Sound (PSOLA-like) regardless of the selected engine.</string>
     <string name="ui_016">Suppress noise when silent (recommended)</string>
     <string name="ui_017">Prefer natural voice (bypass shifting near original pitch; experimental)</string>
     <string name="ui_018">Prefer original audio within 15 cents of the target; resume shifted audio above 25 cents. Standard/PSOLA only.</string>
     <string name="ui_019">Original-audio monitor (for comparison)</string>
-    <string name="ui_020">Pitch-shift ratio range</string>
-    <string name="ui_021">Blue = low-pitch limit; green = high-pitch limit. Drag the handles to adjust. Previous range: 0.50–3.50×. Wider ranges may degrade vocal quality.</string>
     <string name="ui_022">Audio during rests</string>
     <string name="ui_023">Play unmodified voice</string>
     <string name="ui_024">Silence</string>
@@ -91,9 +89,9 @@
     <string name="ui_089">↶ Undo</string>
     <string name="ui_090">This state is already in the undo history</string>
     <string name="ui_091">Current score saved to undo history</string>
-    <string name="ui_092">Score tempo (60–500 BPM)</string>
+    <string name="ui_092">Score tempo (10–200 BPM)</string>
     <string name="ui_093">Set</string>
-    <string name="ui_094">Enter a number from 60 to 500</string>
+    <string name="ui_094">Enter a number from 10 to 200</string>
     <string name="ui_095">■ Stop recording</string>
     <string name="ui_096">● Record from start</string>
     <string name="ui_097">● Record from cursor</string>
@@ -101,32 +99,32 @@
     <string name="ui_099">Preparing microphone…</string>
     <string name="ui_100">Record from start</string>
     <string name="ui_101">Record from cursor</string>
-    <string name="ui_102">After an 8-count metronome at the selected BPM, notes are replaced beat by beat. Unrecorded beats remain unchanged. You can undo the recording.</string>
+    <string name="ui_102">After an 8-count metronome, overwrite notes at the selected grid resolution. Unrecorded sections remain unchanged. Recording can be undone.</string>
     <string name="ui_103">Start recording</string>
     <string name="ui_104">Recording cancelled</string>
     <string name="ui_105">Scroll score</string>
-    <string name="ui_106">Create score by humming/whistling (overwrite recorded beats only)</string>
+    <string name="ui_106">Create score by humming/whistling (overwrite recorded section only)</string>
     <string name="ui_107">Beats until recording starts</string>
-    <string name="ui_108">8-count metronome → record → detect notes by beat.</string>
+    <string name="ui_108">8-count metronome → record → quantize to selected grid.</string>
     <string name="ui_109">▶ Play from start</string>
     <string name="ui_110">Insert/delete beats (shift following notes)</string>
-    <string name="ui_111">Insert rest\n(shift notes +1 beat)</string>
+    <string name="ui_111">Insert rest\n(shift right one grid cell)</string>
     <string name="ui_112">Inserted rest and added 1 bar at the end</string>
     <string name="ui_113">Rest inserted</string>
-    <string name="ui_114">Delete selected beat\n(shift notes left)</string>
+    <string name="ui_114">Delete selected cell\n(shift notes left)</string>
     <string name="ui_115">Keep 4/4: insertions use trailing rests or add a bar. Deleting fills the end with rests.</string>
     <string name="ui_116">Add/remove bars (4 beats each)</string>
     <string name="ui_117">Add bar at end</string>
     <string name="ui_118">Add 4 bars at end</string>
     <string name="ui_119">Insert 1 bar after selection</string>
     <string name="ui_120">Delete selected\nbar</string>
-    <string name="ui_121">At least 2 bars must remain</string>
+    <string name="ui_121">At least 1 bar must remain</string>
     <string name="ui_122">Delete the selected bar?</string>
     <string name="ui_123">The selected bar contains notes. You can undo this action.</string>
     <string name="ui_124">Delete</string>
     <string name="ui_125">Delete all bars\nafter selection</string>
-    <string name="ui_126">At least 2 bars must remain. Select bar 2 or later.</string>
-    <string name="ui_127">There are no later beats to delete</string>
+    <string name="ui_126">At least 1 bar must remain.</string>
+    <string name="ui_127">No note slots to delete after this bar</string>
     <string name="ui_128">Delete everything after the selected bar?</string>
     <string name="ui_129">Delete all</string>
     <string name="ui_130">Transpose the entire score by octave (rests unchanged)</string>
@@ -134,9 +132,9 @@
     <string name="ui_132">Raise all notes by 1 octave</string>
     <string name="ui_133">If any note falls outside C1–B6, the transposition is cancelled.</string>
     <string name="ui_134">Move between beats (for note entry)</string>
-    <string name="ui_135">◀ Previous beat</string>
+    <string name="ui_135">◀ Previous cell</string>
     <string name="ui_136">Rest</string>
-    <string name="ui_137">Next beat ▶</string>
+    <string name="ui_137">Next cell ▶</string>
     <string name="ui_138">Auto-advance after note entry</string>
     <string name="ui_139">Undo history holds up to 30 entries. Adding/dragging notes and changing rests do not create undo history automatically.</string>
     <string name="ui_140">Score</string>
@@ -146,7 +144,6 @@
     <string name="ui_144">Could not edit score</string>
     <string name="ui_145">Lower</string>
     <string name="ui_146">Upper</string>
-    <string name="ui_147">Set pitch ratio range. Left handle = low side; right handle = high side.</string>
     <string name="ui_148">Audio error:</string>
     <string name="ui_149">Some devices/routes do not support 48 kHz.</string>
     <string name="ui_150">Please share the full error message.</string>
@@ -190,7 +187,6 @@
     <string name="ui_188">Change language while playback is stopped</string>
     <string name="ui_dynamic_001">Score: {0} BPM (change in staff editor)</string>
     <string name="ui_dynamic_002">Current: +{0} dB (up to ~{1}×)</string>
-    <string name="ui_dynamic_003">Current range: {0}–{1}×</string>
     <string name="ui_dynamic_004">Rest: {0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
     <string name="ui_dynamic_006">Loaded preset {0}: {1} — tap Save to keep changes</string>
@@ -202,18 +198,17 @@
     <string name="ui_dynamic_012">Preset {0}: {1}</string>
     <string name="ui_dynamic_013">Saved {0} to preset {1}</string>
     <string name="ui_dynamic_014">Starting… | {0} notes | {1} BPM | Engine: {2}</string>
-    <string name="ui_dynamic_015"> | Range {0}–{1}×</string>
     <string name="ui_dynamic_016">Audio error: {0}</string>
     <string name="ui_dynamic_017">{0} BPM (tap to enter)</string>
     <string name="ui_dynamic_018">↶ Undo ({0})</string>
     <string name="ui_dynamic_019">Recording in {0} beats ({1} BPM)</string>
     <string name="ui_dynamic_020">Could not play count-in: {0}</string>
     <string name="ui_dynamic_021">Recording did not start: {0}</string>
-    <string name="ui_dynamic_022">Recording bar {0}, beat {1} ({2} BPM)</string>
-    <string name="ui_dynamic_023">Record from bar {0}, beat {1}.</string>
+    <string name="ui_dynamic_022">Recording bar {0}, sixteenth slot {1} ({2} BPM)</string>
+    <string name="ui_dynamic_023">Record from bar {0}, sixteenth slot {1}.</string>
     <string name="ui_dynamic_024">Choose pitch &amp; octave (current octave: {0})</string>
     <string name="ui_dynamic_025">Score: bar {0} / {1}</string>
-    <string name="ui_dynamic_026">Keep through bar {0}; delete {1} later beats ({2} notes).</string>
+    <string name="ui_dynamic_026">Keep through bar {0}; delete {1} later sixteenth slots ({2} notes).</string>
     <string name="ui_dynamic_027">Lowered {0} notes by an octave</string>
     <string name="ui_dynamic_028">Raised {0} notes by an octave</string>
     <string name="ui_189">C(Do)</string>
@@ -236,10 +231,10 @@
     <string name="ui_206">Enter a score</string>
     <string name="ui_207">Enter at least one note</string>
     <string name="ui_208">Place at least one note</string>
-    <string name="ui_209">Score may contain at most 4096 beats</string>
-    <string name="ui_210">Score may contain at most 4096 notes</string>
-    <string name="ui_211">Maximum: 4096 beats (1024 bars)</string>
-    <string name="ui_212">At least 2 bars (8 beats) are required</string>
+    <string name="ui_209">Score may contain at most 16384 slots</string>
+    <string name="ui_210">Score may contain at most 16384 slots</string>
+    <string name="ui_211">Maximum: 16384 slots (1024 bars)</string>
+    <string name="ui_212">At least 1 bar (4 beats) is required</string>
     <string name="ui_213">No notes to transpose</string>
     <string name="ui_214">Cannot insert rest: score is at its 1024-bar limit</string>
     <string name="ui_215">Maximum: 4096 beats</string>
@@ -283,13 +278,54 @@
     <string name="score_hpf_content_desc">Adjust high-pass percentage</string>
     <string name="score_hpf_off">Current: OFF (no low-cut)</string>
     <string name="score_hpf_value">Current: attenuate below %1$d%% of score pitch</string>
-    <string name="pitch_lower_limit_value">Lower pitch limit: %1$.2fx</string>
-    <string name="pitch_upper_limit_value">Upper pitch limit: %1$.2fx</string>
-    <string name="pitch_lower_limit_desc">Adjust the lower pitch ratio limit</string>
-    <string name="pitch_upper_limit_desc">Adjust the upper pitch ratio limit</string>
 
+
+
+
+    <string name="cpu_affinity_title">CPU core mode</string>
+    <string name="cpu_affinity_auto">Auto (OS default)</string>
+
+    <string name="cpu_affinity_big">Performance cores</string>
+    <string name="cpu_affinity_desc">Applies to the pitch-processing thread only. Change while stopped. Falls back to automatic scheduling if unavailable.</string>
+    <string name="ui_020">Pitch-shift ratio range</string>
+    <string name="ui_dynamic_003">Current range: {0}–{1}×</string>
     <string name="pitch_range_content_desc">Pitch-ratio range. Left thumb sets the lower limit, right thumb sets the upper limit</string>
     <string name="pitch_lower_side">Low</string>
     <string name="pitch_upper_side">High</string>
-    <string name="pitch_range_slider_desc">Blue = lower pitch limit; green = upper pitch limit. Wider ranges can reduce voice quality.</string>
+    <string name="pitch_range_slider_desc">Blue = lower pitch limit; green = upper pitch limit. Wider ranges can reduce voice quality. Adjust the range to match the score’s pitch range and your own vocal range.</string>
+    <string name="midi_library_title">Select MIDI file</string>
+    <string name="midi_library_search">Search by filename</string>
+    <string name="midi_library_refresh">Refresh</string>
+    <string name="midi_library_browse">Browse other folders</string>
+    <string name="midi_library_scanning">Searching Download and Music folders…</string>
+    <string name="midi_library_empty">No MIDI files found. Use Browse other folders to open files not listed here.</string>
+    <string name="midi_library_no_match">No matching files.</string>
+    <string name="midi_library_permission">Automatic search requires music and audio access. You can still browse other folders without permission.</string>
+    <string name="midi_library_grant">Allow access</string>
+    <string name="midi_library_scan_error">Could not search for MIDI files.</string>
+    <string name="midi_library_open_error">Could not open MIDI file</string>
+    <string name="midi_library_subtitle">MIDI files in the Download or Music folder</string>
+    <string name="midi_library_settings_notice">Settings are saved automatically for each MIDI file in this list. Settings for MIDI files no longer in the Download or Music library are deleted automatically (search filters do not count).</string>
+    <string name="midi_part_polyphony_notice">As the number of simultaneous notes increases, voices overlap, making pitches and words harder to distinguish when speaking quickly.</string>
+    <string name="midi_octave_loop_next">Advanced settings</string>
+    <string name="midi_loop_previous_bar">Move %1$s back 0.1 s</string>
+    <string name="midi_loop_next_bar">Move %1$s forward 0.1 s</string>
+    <string name="midi_loop_enable">AB repeat</string>
+    <string name="midi_loop_hint">A: start / B: end (total duration %1$s)</string>
+    <string name="midi_loop_auto_start">Auto start</string>
+    <string name="midi_loop_auto_end">Auto end</string>
+    <string name="midi_loop_preview_hint">A plays from A to the song end. B starts 5 s before B, returns to A once, then plays to the song end. Selected parts only.</string>
+    <string name="midi_loop_current_time">Playback position: %1$s</string>
+    <string name="midi_loop_preview_a">▶ A</string>
+    <string name="midi_loop_preview_b">▶ B</string>
+    <string name="midi_loop_stop">■ Stop</string>
+    <string name="midi_loop_invalid">Set A and B within the playback duration.</string>
+    <string name="midi_velocity_fade_in">Velocity-based fade-in</string>
+    <string name="midi_velocity_fade_in_hint">Higher note velocity produces a faster attack; lower velocity produces a slower attack. Volume is unaffected.</string>
+    <string name="midi_part_boost_amount">Gain for boosted parts</string>
+    <string name="short_gap_legato_title">Speech gap filling (Improved Sound engine only)</string>
+    <string name="short_gap_legato_desc">OFF recommended for single notes, ON for chords.\nExtends the vowel at the end of a sound to fill short gaps, such as those caused by preparing to pronounce the next sound.</string>
+    <string name="staff_grid_quarter">Quarter</string>
+    <string name="staff_grid_eighth">Eighth</string>
+    <string name="staff_grid_sixteenth">Sixteenth</string>
 </resources>

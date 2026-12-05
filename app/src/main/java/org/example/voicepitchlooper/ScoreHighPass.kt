@@ -8,13 +8,17 @@ import kotlin.math.tan
 /**
  * Score-relative output high-pass used by all pitch-conversion engines.
  *
- * 48kHz mono, 14th-order inverse-Chebyshev. Percent is the stop-band
- * frequency as a proportion of the output score note's fundamental.
+ * 48kHz mono by default; 24kHz for each independent CEG PSOLA voice.
+ * Both paths use the same 14th-order inverse-Chebyshev design and note-relative
+ * stop-band percentage. The sample-rate-specific coefficients preserve the
+ * cutoff in Hz without running three separate 24->48kHz upsamplers.
+ * Percent is the stop-band frequency as a proportion of the output
+ * score note's fundamental.
  * 0% is a true bypass. Parameter changes crossfade over 20ms to avoid clicks.
  * Source-mic/direct monitoring and test tones are deliberately excluded.
  */
-internal class ScoreHighPass {
-    private val rate = 48000.0
+internal class ScoreHighPass(private val rate: Double = 48000.0) {
+    init { require(rate.isFinite() && rate >= 1000.0) }
 
     private class Section(
         private val b0: Double, private val b1: Double, private val b2: Double,
@@ -82,7 +86,7 @@ internal class ScoreHighPass {
     private var current: Branch? = null
     private var incoming: Branch? = null
     private var fadeProgress = 0
-    private val fadeSamples = 960  // 20ms at 48kHz
+    private val fadeSamples = (rate * 0.020).roundToInt() // 20ms at either sample rate
 
     /**
      * True only while filtered audio still needs processing to fade to bypass.
@@ -97,6 +101,18 @@ internal class ScoreHighPass {
 
     fun process(samples: ShortArray, length: Int, scoreHz: Double?, percent: Int) {
         require(length in 0..samples.size)
+        processSamples(length, scoreHz, percent, { samples[it].toDouble() }) { i, value ->
+            samples[i] = value.roundToInt().coerceIn(-32768, 32767).toShort()
+        }
+    }
+
+    fun process(samples: DoubleArray, length: Int, scoreHz: Double?, percent: Int) {
+        require(length in 0..samples.size)
+        processSamples(length, scoreHz, percent, { samples[it] }) { i, value -> samples[i] = value }
+    }
+
+    private inline fun processSamples(length: Int, scoreHz: Double?, percent: Int,
+                                      read: (Int) -> Double, write: (Int, Double) -> Unit) {
         require(percent in 0..90 && percent % 5 == 0)
         val validNote = scoreHz?.takeIf { it.isFinite() && it > 0.0 }
         // Never alter RAW-voice rests or silence, even during a transition.
@@ -126,7 +142,7 @@ internal class ScoreHighPass {
         }
         if (current?.cascade == null && incoming == null) return
         for (i in 0 until length) {
-            val x = samples[i].toDouble() / 32768.0
+            val x = read(i) / 32768.0
             val oldOut = current!!.apply(x)
             val next = incoming
             val y = if (next == null) oldOut else {
@@ -139,7 +155,7 @@ internal class ScoreHighPass {
                 }
                 (1.0 - t) * oldOut + t * newOut
             }
-            samples[i] = (y * 32768.0).roundToInt().coerceIn(-32768, 32767).toShort()
+            write(i, y * 32768.0)
         }
     }
 }

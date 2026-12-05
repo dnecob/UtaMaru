@@ -16,6 +16,7 @@ import kotlin.math.roundToInt
 class MelodyRecorder(
     private val bpm: Int,
     private val maxBeats: Int,
+    private val slotsPerCapture: Int = 4,
     private val onBeat: (Int, Int?) -> Unit,
     private val onDone: (String?) -> Unit
 ) {
@@ -33,7 +34,7 @@ class MelodyRecorder(
 
     fun start() {
         check(worker == null) { "録音は既に開始されています" }
-        require(bpm in 60..500 && maxBeats in 1..ScoreParser.MAX_BEATS)
+        require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && maxBeats in 1..ScoreParser.MAX_BEATS && slotsPerCapture in listOf(1, 2, 4))
         running = true
         worker = Thread({ capture() }, "utamaru-melody-capture").apply { start() }
     }
@@ -56,8 +57,11 @@ class MelodyRecorder(
             )
             microphone = record
             check(record.state == AudioRecord.STATE_INITIALIZED) { "マイクを初期化できません" }
-            val detector = PitchDetector()
-            val samplesPerBeat = RATE * 60.0 / bpm
+            // Capture is 48 kHz; decimate by two and analyse at 24 kHz.
+            // Keep the 85 ms window and allow the full staff range.
+            val detector = PitchDetector(downsampleFactor = 2, minHz = 30.0,
+                maxHz = 2000.0, analysisRate = 24_000.0)
+            val samplesPerBeat = RATE * 60.0 * slotsPerCapture / (bpm * ScoreParser.SLOTS_PER_QUARTER)
             var samplesCaptured = 0L
             var pitchChecks = 0
             var beat = 0
@@ -84,8 +88,8 @@ class MelodyRecorder(
                 }
                 if (beat >= maxBeats) break
                 pitchChecks++
-                // YIN-like pitch detection is relatively expensive; run every 40 ms.
-                if (pitchChecks % 2 == 0) {
+                // YIN-like pitch detection is relatively expensive; run every 40 ms for quarters, 20 ms for finer grids.
+                if (slotsPerCapture < 4 || pitchChecks % 2 == 0) {
                     val progress = (windowMidpoint / samplesPerBeat) - beat
                     // Ignore unstable note changes at each beat boundary.
                     if (progress in 0.12..0.90) {
@@ -117,7 +121,7 @@ object MelodyPitchQuantizer {
     fun noteFromHzSamples(samples: List<Double>): Int? {
         val notes = samples.mapNotNull { hz ->
             if (hz !in 30.0..2000.0 || !hz.isFinite()) null
-            else (69.0 + 12.0 * log2(hz / 440.0)).takeIf { it in 24.0..95.49 }
+            else (69.0 + 12.0 * log2(hz / 440.0)).takeIf { it >= 23.5 && it < 95.5 }
         }.sorted()
         if (notes.size < 2) return null
         val size = notes.size
