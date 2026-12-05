@@ -23,7 +23,7 @@ Development is focused on improving audio quality and stability.
 Wi-FiマイクとしてPCに接続する場合を除き、ネットアクセスもしません。
 
 ⚠現在、音質・安定性の改善を優先して開発中です。⚠<br>
-五線譜編集に入力音声のピッチを検出・判定するタイプの音ゲーモードを追加予定
+五線譜編集に入力音声のピッチを検出・判定・評価するタイプの音ゲーモードを追加予定
 
 ## ダウンロード Download
 
