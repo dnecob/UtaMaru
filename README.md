@@ -1,4 +1,4 @@
-# 唄まる -UtaMaru- v0.8.11.0 2026.11/26
+# 唄まる -UtaMaru- v0.9.0 2026.12/5
 
 ### Supported Languages 🇯🇵 🇹🇼 🇭🇰 🇬🇧 🇺🇲 🇦🇺
 The app itself supports Japanese, Traditional Chinese, and English.<br>
