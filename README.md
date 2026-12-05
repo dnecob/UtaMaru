@@ -24,7 +24,7 @@ Wi-FiマイクとしてPCに接続する場合を除き、ネットアクセス�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v0.8.11.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v0.8.11.0/UtaMaru_v0.8.11.0.apk)<br>
+📲[UtaMaru_v0.9.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v0.9.0/UtaMaru_v0.9.0.apk)<br>
 💻️[WindowsReceiver.zip](https://github.com/dnecob/UtaMaru/releases/download/v0.8.11.0/WindowsReceiver.zip)
 
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合のみ必要。<br>
