@@ -52,3 +52,4 @@ keystore.properties
 signing.properties
 *.p12
 *.pfx
+app.zip
