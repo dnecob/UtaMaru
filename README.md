@@ -5,7 +5,7 @@ The app itself supports Japanese, Traditional Chinese, and English.<br>
 You can select your preferred language manually or use Auto to follow your device's language settings.<br>
 Development is focused on improving audio quality and stability.
 
-[![参考動画](https://img.youtube.com/vi/xjpwYIIRAnU/maxresdefault.jpg)](https://youtube.com/shorts/xjpwYIIRAnU)
+[![参考動画](https://img.youtube.com/vi/xjpwYIIRAnU/default.jpg)](https://youtube.com/shorts/xjpwYIIRAnU)
 
 🎵Androidスマホへのマイク入力音声を楽譜の音程へリアルタイムで変換・出力。<br>
 　普通に喋っているだけで歌っている様になるアプリです。
