@@ -6,7 +6,7 @@ You can select your preferred language manually or use Auto to follow your devic
 Development is focused on improving audio quality and stability.
 
 [![参考動画](https://img.youtube.com/vi/xjpwYIIRAnU/hqdefault.jpg)](https://youtube.com/shorts/xjpwYIIRAnU)<br>
-参考動画(YouTubeShorts)
+YouTube(Shorts)
 
 🎵Androidスマホへのマイク入力音声を楽譜の音程へリアルタイムで変換・出力。<br>
 　普通に喋っているだけで歌っている様になるアプリです。
