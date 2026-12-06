@@ -9,7 +9,7 @@ Development is focused on improving audio quality and stability.
 YouTube(Shorts)
 
 🎵Androidスマホへのマイク入力音声を楽譜の音程へリアルタイムで変換・出力。<br>
-　普通に喋っているだけで歌っている様になるアプリです。
+　普通に喋っているだけで歌っている様になるボイチェンアプリです。
  
 🎶WindowsPC用USB/Wi-Fiマイクとしての利用も可能。<br>
 　鼻歌や口笛などで楽譜を作成することも可能です。
