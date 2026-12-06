@@ -64,7 +64,7 @@ WindowsReceiverを使ってPCに音声を送り、VB-CABLE経由でDiscord・OBS
 - Wi-Fi接続：PCとスマホを同じLANに接続し、アプリのPC接続先にPCのIPv4アドレスを入力<br>
 - Windowsのマイク入力デバイスには **`CABLE Output`** を指定
 
-VB-CABLEとADBは同梱していないのでインストールされていなければ公式からDLする事になります。
+VB-CABLEとADBは同梱していないので、インストールされていなければ公式からDLする事になります。
 
 - [VB-CABLE（公式）](https://vb-audio.com/Cable/)<br>
 - [Android SDK Platform-Tools（Google公式）](https://developer.android.com/tools/releases/platform-tools?hl=ja)
