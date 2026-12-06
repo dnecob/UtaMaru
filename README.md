@@ -58,7 +58,7 @@ WindowsReceiverを使ってPCに音声を送り、VB-CABLE経由でDiscord・OBS
 
 詳しいセットアップ手順は **[WindowsReceiver/ReadMe.txt](WindowsReceiver/ReadMe.txt)** を参照してください。<br>
 一応`START_PC_USB.bat`や`START_PC_WIFI.bat`を起動するだけで必須ファイルにチェックが入り<br>
-足りなければそのDL先へ移動できる様にしてあります。
+足りなければそのDL先へ誘導される様にしてあります。
 
 - USB接続：ADB（Google SDK Platform-Tools）が必要。アプリのPC接続先は `127.0.0.1`<br>
 - Wi-Fi接続：PCとスマホを同じLANに接続し、アプリのPC接続先にPCのIPv4アドレスを入力<br>
