@@ -1,4 +1,4 @@
-# 唄まる -UtaMaru- v0.9.0 2026.12/5
+# 唄まる -UtaMaru- v0.9.1 2026.12/6
 
 ### Supported Languages 🇯🇵 🇹🇼 🇭🇰 🇬🇧 🇺🇲 🇦🇺
 The app itself supports Japanese, Traditional Chinese, and English.<br>
@@ -27,7 +27,7 @@ Wi-FiマイクとしてPCに接続する場合を除き、ネットアクセス�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v0.9.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v0.9.0/UtaMaru_v0.9.0.apk)<br>
+📲[UtaMaru_v0.9.1.apk](https://github.com/dnecob/UtaMaru/releases/download/v0.9.1/UtaMaru_v0.9.1.apk)<br>
 💻️[WindowsReceiver.zip](https://github.com/dnecob/UtaMaru/releases/download/v0.8.11.0/WindowsReceiver.zip)
 
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合のみ必要。<br>
