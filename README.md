@@ -51,6 +51,23 @@ Optional donations are welcome!!
 
 ❗️内蔵スピーカーを使う場合はハウリングに注意してください。
 
+## Windowsのマイクとして使用する場合
+
+WindowsReceiverを使ってPCに音声を送り、VB-CABLE経由でDiscord・OBSなどの入力に利用できます。
+
+詳しいセットアップ手順は **[WindowsReceiver/ReadMe.txt](WindowsReceiver/ReadMe.txt)** を参照してください。<br>
+一応`START_PC_USB.bat`や`START_PC_WIFI.bat`を起動するだけで必須ファイルにチェックが入り<br>
+足りなければそのDL先へ移動できる様にしてあります。
+
+- USB接続：ADB（Google SDK Platform-Tools）が必要。アプリのPC接続先は `127.0.0.1`<br>
+- Wi-Fi接続：PCとスマホを同じLANに接続し、アプリのPC接続先にPCのIPv4アドレスを入力<br>
+- Windowsのマイク入力デバイスには **`CABLE Output`** を指定
+
+VB-CABLEとADBは同梱していないのでインストールされていなければ公式からDLする事になります。
+
+- [VB-CABLE（公式）](https://vb-audio.com/Cable/)<br>
+- [Android SDK Platform-Tools（Google公式）](https://developer.android.com/tools/releases/platform-tools?hl=ja)
+
 ### 楽譜の入力形式（文字列で編集する場合）
 
 - 音名 `C D E F G A B` と、任意の `#`（シャープ）、オクターブ番号 `1`～`6` を並べます。例：`C4` `F#4` `Bb5`。<br>
@@ -73,23 +90,6 @@ Optional donations are welcome!!
 - **出力ブースト**：0～+18 dB。上げすぎるとノイズやハウリングが増幅されることがあります
 
 変換倍率には設定された上限・下限があり、声の音程が楽譜の音に必ず完全一致するわけではありません。
-
-## Windowsのマイクとして使う場合<br>
-
-WindowsReceiverを使ってPCに音声を送り、VB-CABLE経由でDiscord・OBSなどの入力に利用できます。
-
-詳しいセットアップ手順は **[WindowsReceiver/ReadMe.txt](WindowsReceiver/ReadMe.txt)** を参照してください。<br>
-一応`START_PC_USB.bat`や`START_PC_WIFI.bat`を起動するだけで必須ファイルにチェックが入り<br>
-足りなければそのDL先へ移動できる様にしてあります。
-
-- USB接続：ADB（Google SDK Platform-Tools）が必要。アプリのPC接続先は `127.0.0.1`<br>
-- Wi-Fi接続：PCとスマホを同じLANに接続し、アプリのPC接続先にPCのIPv4アドレスを入力<br>
-- Windowsのマイク入力デバイスには **`CABLE Output`** を指定
-
-VB-CABLEとADBは同梱していません。公式配布元から入手してください。
-
-- [VB-CABLE（公式）](https://vb-audio.com/Cable/)<br>
-- [Android SDK Platform-Tools（Google公式）](https://developer.android.com/tools/releases/platform-tools?hl=ja)
 
 ## Tips
 
