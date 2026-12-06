@@ -84,10 +84,10 @@ VB-CABLEとADBは同梱していないのでインストールされていなけ
 
 ### 音声設定
 
-- 標準（低遅延・一般的）：処理負荷が比較的軽い音声変換方式。<br>
-- 音質改善（推奨・PSOLA風）：機械的な発音を抑え、より自然な人の発声に近づけた音声変換方式。<br>
-- Stretcher（Rubber Band）：Rubber Band Libraryを利用した音声変換方式（フォルマント維持）。<br>
-- Signalsmith（+フォルマント補正）：Signalsmith Stretchを利用した音声変換方式。<br>
+①標準（低遅延・一般的）：処理負荷が比較的軽い音声変換方式。<br>
+②音質改善（推奨・PSOLA風）：機械的な発音を抑え、より自然な人の発声に近づけた音声変換方式。<br>
+③Stretcher（Rubber Band）：Rubber Band Libraryを利用した音声変換方式（フォルマント維持）。<br>
+④Signalsmith（+フォルマント補正）：Signalsmith Stretchを利用した音声変換方式。<br>
 
 発音の隙間補完：発音終わりの母音を伸ばすことで、途切れやすい音の隙間を埋めます。<br>
 ※音質改善エンジンのみ有効。単音の場合はOFF、和音の場合はON推奨。<br>
