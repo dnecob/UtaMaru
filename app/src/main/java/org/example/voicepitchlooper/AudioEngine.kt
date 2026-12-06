@@ -74,6 +74,7 @@ class AudioEngine(
     }
     private var worker: Thread? = null
     @Volatile private var activeCapture: VoiceInputLookahead? = null
+    @Volatile private var activePcSocket: Socket? = null
 
     @Synchronized
     internal fun start(notes: List<ScoreNote>, bpm: Int, voiceMode: Boolean,
@@ -129,9 +130,22 @@ class AudioEngine(
         }.apply { name = "VoicePitchAudio"; start() }
     }
 
+    @Synchronized
     fun stop() {
+        if (!running) return
         running = false
         activeCapture?.finish() // wake audio worker if it is waiting on microphone PCM
+        // A blocking TCP write/connect does not observe the running flag.
+        // Close this run's socket from another thread to wake the audio worker.
+        // Never perform socket operations on the UI thread.
+        val socket = activePcSocket
+        if (socket != null) {
+            Thread {
+                try { socket.close() } catch (e: Exception) {
+                    android.util.Log.w("UtaMaruAudio", "PC socket cancellation failed", e)
+                }
+            }.apply { name = "UtaMaruPcStop"; start() }
+        }
     }
 
     @SuppressLint("MissingPermission")  // RECORD_AUDIO checked by MainActivity.
@@ -176,10 +190,15 @@ class AudioEngine(
             } else {
                 // USB: adb reverse tcp:50005 tcp:50005, host = 127.0.0.1
                 // Wi-Fi: host = Windows PC's IPv4 address (private LAN).
-                pcSocket = Socket().apply {
-                    tcpNoDelay = true
-                    connect(InetSocketAddress(pcHost, PC_PORT), 2500)
-                }
+                val socket = Socket()
+                pcSocket = socket
+                // Publish before connecting so stop() can cancel a pending connect too.
+                activePcSocket = socket
+                // Covers a stop request that arrived just before publication.
+                if (!running) return
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(pcHost, PC_PORT), 2500)
+                if (!running) return
             }
             if (voiceMode) {
                 val recordMin = AudioRecord.getMinBufferSize(
@@ -607,6 +626,7 @@ class AudioEngine(
                             .coerceIn(-32768, 32767).toShort()
                     }
                 }
+                if (!running) break
                 val beforeWriteNs = System.nanoTime()
                 if (outputTarget == OutputTarget.ANDROID) {
                     var offset = 0
@@ -631,6 +651,7 @@ class AudioEngine(
                         if (remainingMs > 0) Thread.sleep(remainingMs.coerceAtMost(100L))
                     }
                 }
+                if (!running) break
                 if (voiceMode) {
                     perf.addFrame(beforeWriteNs - dspStartNs)
                 }
@@ -685,6 +706,9 @@ class AudioEngine(
         } finally {
             // Keep running intact until the outer worker handles exceptions;
             // clearing it here would hide all real audio errors from onError.
+            // Release the network connection before potentially slow audio cleanup.
+            try { pcSocket?.close() } catch (_: Exception) { }
+            activePcSocket = null
             inputLookahead?.finish()
             activeCapture = null
             try { record?.stop() } catch (_: Exception) { }
@@ -698,7 +722,6 @@ class AudioEngine(
             record?.release()
             try { track?.pause(); track?.flush(); track?.stop() } catch (_: Exception) { }
             track?.release()
-            try { pcSocket?.close() } catch (_: Exception) { }
         }
     }
 }

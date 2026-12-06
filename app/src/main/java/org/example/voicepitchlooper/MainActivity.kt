@@ -956,7 +956,7 @@ class MainActivity : Activity() {
             android.R.attr.selectableItemBackground, ripple, true)
         for ((title, action) in actions) {
             val button = TextView(this).apply {
-                text = title
+                text = UiLanguage.text(this@MainActivity, title)
                 textSize = 13f
                 setTextColor(blue)
                 gravity = Gravity.CENTER
@@ -1145,12 +1145,12 @@ class MainActivity : Activity() {
                     if (midiPartPreviewPlayer === player) {
                         midiPartPreviewPlayer = null; resetButtons()
                         if (error != null) Toast.makeText(this@MainActivity,
-                            error.message ?: getString(R.string.midi_library_open_error), Toast.LENGTH_LONG).show()
+                            UiLanguage.text(this@MainActivity, error.message ?: getString(R.string.midi_library_open_error)), Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 stop()
-                Toast.makeText(this@MainActivity, e.message ?: getString(R.string.midi_library_open_error), Toast.LENGTH_LONG).show()
+                Toast.makeText(this@MainActivity, UiLanguage.text(this@MainActivity, e.message ?: getString(R.string.midi_library_open_error)), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1237,7 +1237,7 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     AlertDialog.Builder(this)
                         .setTitle(R.string.midi_library_open_error)
-                        .setMessage(e.message ?: getString(R.string.midi_library_scan_error))
+                        .setMessage(UiLanguage.text(this, e.message ?: getString(R.string.midi_library_scan_error)))
                         .setPositiveButton(android.R.string.ok) { _, _ -> showMidiLibrary() }
                         .show()
                 }
@@ -1300,7 +1300,8 @@ class MainActivity : Activity() {
         minimumHeight = dp(48)
         contentDescription = UiLanguage.text(this@MainActivity, "MIDIオクターブ変更")
         adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
-            listOf("−2オクターブ", "−1オクターブ", "変更なし（原曲）")).also {
+            listOf("−2オクターブ", "−1オクターブ", "変更なし（原曲）")
+                .map { UiLanguage.text(this@MainActivity, it) }).also {
             it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
         setSelection(shift.coerceIn(-2, 0) + 2)
@@ -1334,6 +1335,7 @@ class MainActivity : Activity() {
         val previewButtons = mutableListOf<TextView>()
         val boostColor = if (UiTheme.isDark(this)) Color.rgb(255, 100, 100) else Color.rgb(210, 40, 40)
         for ((index, part) in chosenSource.parts.withIndex()) {
+            val partCaption = getString(R.string.midi_part_caption, part.channel + 1, part.name, part.count)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1378,7 +1380,7 @@ class MainActivity : Activity() {
             row.addView(checkColumn, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, columnHeight))
             val caption = TextView(this).apply {
-                text = part.caption
+                text = partCaption
                 textSize = 14f
                 setTextColor(ink)
                 maxLines = 3
@@ -1395,7 +1397,7 @@ class MainActivity : Activity() {
                     1 -> blue
                     else -> muted
                 })
-                check.contentDescription = part.caption + when (state) {
+                check.contentDescription = partCaption + when (state) {
                     2 -> " / Boost +${boostDb}dB"
                     1 -> " / ON"
                     else -> " / OFF"
@@ -1419,7 +1421,7 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 isClickable = true
                 isFocusable = true
-                contentDescription = "${part.caption} を試聴・停止"
+                contentDescription = getString(R.string.midi_part_preview_desc, partCaption)
                 val ripple = android.util.TypedValue()
                 if (theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true) &&
                     ripple.resourceId != 0) setBackgroundResource(ripple.resourceId)
@@ -1442,7 +1444,7 @@ class MainActivity : Activity() {
                                 midiPartPreviewPlayer = null
                                 playButton.text = "▶"
                                 if (error != null) Toast.makeText(this,
-                                    "MIDI試聴に失敗: ${error.message}", Toast.LENGTH_LONG).show()
+                                    UiLanguage.text(this, "MIDI試聴に失敗: ${error.message}"), Toast.LENGTH_LONG).show()
                             }
                         }
                     }
@@ -1502,10 +1504,10 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight))
         }
         AlertDialog.Builder(this)
-            .setTitle("MIDI再生パートを選択")
+            .setTitle(UiLanguage.text(this, "MIDI再生パートを選択"))
             .setView(content)
             .setOnDismissListener { stopMidiPartPreview() }
-            .setNegativeButton("キャンセル", null)
+            .setNegativeButton(UiLanguage.text(this, "キャンセル"), null)
             .setPositiveButton(R.string.midi_octave_loop_next) { _, _ ->
                 val chosen = chosenSource.parts.filterIndexed { index, _ -> states[index] != 0 }
                     .mapTo(linkedSetOf()) { it.id }
@@ -1522,9 +1524,9 @@ class MainActivity : Activity() {
                         MidiFileSettings.initialLoop(saved, chosenSource, chosen),
                         saved, fromPartSelection = true)
                 } catch (e: Exception) {
-                    AlertDialog.Builder(this).setTitle("MIDIパートの確認")
-                        .setMessage(e.message ?: "パートを選択できませんでした")
-                        .setPositiveButton("パート選択に戻る") { _, _ ->
+                    AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIパートの確認"))
+                        .setMessage(UiLanguage.text(this, e.message ?: "パートを選択できませんでした"))
+                        .setPositiveButton(UiLanguage.text(this, "パート選択に戻る")) { _, _ ->
                             chooseMidiParts(target, chosenSource, uri, filename,
                                 saved, preferredOctaveShift, chosen, boosted, boostDb)
                         }
@@ -1548,7 +1550,7 @@ class MainActivity : Activity() {
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(8), dp(22), dp(0))
-            addView(label("${filename.ifBlank { "保存したMIDI" }}\n" +
+            addView(label("${filename.ifBlank { getString(R.string.midi_saved_file) }}\n" +
                 "${chosen.size}パート選択済み", 15f))
             addView(label("MIDIのオクターブ変更（全選択パート共通）", 14f),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1559,7 +1561,7 @@ class MainActivity : Activity() {
         }
         val panel = midiSettingsPanel(content)
         val dialog = AlertDialog.Builder(this)
-            .setTitle("MIDIの設定")
+            .setTitle(UiLanguage.text(this, "MIDIの設定"))
             .setView(panel)
             .create()
         val actions = mutableListOf<Pair<String, () -> Unit>>()
@@ -1583,7 +1585,7 @@ class MainActivity : Activity() {
                 dialog.dismiss()
                 saveAndStartMidi(target, source, uri, filename, chosen, shift, boosted, boostDb, compiled, loop)
             } catch (e: Exception) {
-                Toast.makeText(this, e.message ?: getString(R.string.midi_library_open_error), Toast.LENGTH_LONG).show()
+                Toast.makeText(this, UiLanguage.text(this, e.message ?: getString(R.string.midi_library_open_error)), Toast.LENGTH_LONG).show()
             }
         })
         addMidiSettingsActions(panel, actions)
@@ -1627,10 +1629,10 @@ class MainActivity : Activity() {
             midiOctaveShift = shift
             requestMicThenBegin(target, directMic = false, midiMode = true)
         } catch (e: Exception) {
-            AlertDialog.Builder(this).setTitle("MIDIの再生準備に失敗")
-                .setMessage(e.message ?: "MIDIの設定を確認してください")
-                .setPositiveButton("パート選択に戻る") { _, _ -> chooseMidiParts(target) }
-                .setNegativeButton("MIDI設定に戻る") { _, _ ->
+            AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIの再生準備に失敗"))
+                .setMessage(UiLanguage.text(this, e.message ?: "MIDIの設定を確認してください"))
+                .setPositiveButton(UiLanguage.text(this, "パート選択に戻る")) { _, _ -> chooseMidiParts(target) }
+                .setNegativeButton(UiLanguage.text(this, "MIDI設定に戻る")) { _, _ ->
                     showSavedMidiSettings(target, shift)
                 }
                 .setOnCancelListener { showSavedMidiSettings(target, shift) }
@@ -1810,7 +1812,8 @@ class MainActivity : Activity() {
         val liveText = if (activeVoiceMode)
             if (s.inputVoiceDetected) "音声入力: 検出中" else "音声入力: 検出なし"
             else "音声入力: —"
-        if (inputDetectionInfo.text.toString() != liveText) inputDetectionInfo.text = liveText
+        val localizedLiveText = UiLanguage.text(this, liveText)
+        if (inputDetectionInfo.text.toString() != localizedLiveText) inputDetectionInfo.text = localizedLiveText
         // Everything else is repainted only when AudioPerfMeter publishes a new
         // five-second snapshot. Waiting/stop/error messages stay visible.
         if (shownPerfRevision != s.perfRevision) {

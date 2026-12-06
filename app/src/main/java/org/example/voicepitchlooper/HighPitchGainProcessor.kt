@@ -1,16 +1,14 @@
 package org.example.voicepitchlooper
 
 import kotlin.math.abs
-import kotlin.math.sqrt
 import kotlin.math.pow
 
 /**
- * Upward-pitch loudness compensation, deliberately independent of manual
- * output boost. 1x -> 0 dB, 2x -> +3.01 dB, 4x -> +6.02 dB.
- * Above 4x, increase gain linearly with pitch ratio (8x -> +12.04 dB,
- * 10x -> +13.98 dB, 15x -> +17.50 dB) to compensate further high-pitch loudness loss.
- * MIDI voices use a convex 1.5-power dB curve reaching +10 dB at 15x.
- * This is the ONLY gain path invoked by the audio loop at 0 dB manual boost.
+ * Upward-pitch loudness compensation, independent of manual output boost.
+ * For finite ratios above 1x, the ratio itself is the target gain in dB:
+ * 2x -> +2 dB, 4x -> +4 dB, 15x and above -> +15 dB.
+ * Ratios at or below 1x (or invalid ratios) receive no automatic boost.
+ * Normal and MIDI voices share the same curve and existing gain envelope.
  */
 internal class HighPitchGainProcessor(
     private val envelope: OutputGainEnvelope = OutputGainEnvelope(),
@@ -18,20 +16,13 @@ internal class HighPitchGainProcessor(
 ) {
     companion object {
         fun autoGain(pitchRatio: Double?): Double {
-            val highRatio = pitchRatio?.takeIf { it.isFinite() && it > 1.0 }
-                ?.coerceAtMost(15.0) ?: 1.0
-            // Preserve the established curve through +2 octaves.
-            // Continuous at 4x; keep the existing gain envelope.
-            return if (highRatio <= 4.0) sqrt(highRatio) else highRatio * 0.5
+            val ratio = pitchRatio?.takeIf { it.isFinite() && it > 1.0 }
+                ?.coerceAtMost(15.0) ?: return 1.0
+            return 10.0.pow(ratio / 20.0)
         }
 
-        // 0 dB at 1x, increasing convexly to +10 dB at 15x. The dB fraction is t^1.5, not the linear gain.
-        fun midiAutoGain(pitchRatio: Double?): Double {
-            val ratio = pitchRatio?.takeIf { it.isFinite() && it > 1.0 }
-                ?.coerceAtMost(15.0) ?: 1.0
-            val t = (ratio - 1.0) / 14.0
-            return 10.0.pow(0.5 * t * sqrt(t))
-        }
+        // Keep the MIDI entry point compatible; both paths use one formula.
+        fun midiAutoGain(pitchRatio: Double?): Double = autoGain(pitchRatio)
     }
 
     private fun requestedAutoGain(pitchRatio: Double?): Double =

@@ -1244,7 +1244,16 @@ class PianoRollEditor(
             setPadding(dp(2), 0, dp(2), 0)
         }
         toolbar.addView(checkpointButton, LinearLayout.LayoutParams(0, dp(44), 1f))
-        backButton = button("戻る") { dialog.dismiss() }
+        backButton = button("戻る") { dialog.dismiss() }.apply {
+            setSingleLine(true)
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(2), 0, dp(2), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(
+                9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP
+            )
+        }
         toolbar.addView(backButton, LinearLayout.LayoutParams(dp(52), dp(44)))
         applyButton = button("変更を反映") {
             try {
@@ -1254,6 +1263,15 @@ class PianoRollEditor(
                 appliedToMain = true
                 dialog.dismiss()
             } catch (e: Exception) { errorToast(e) }
+        }.apply {
+            setSingleLine(true)
+            maxLines = 1
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(2), 0, dp(2), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(
+                9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP
+            )
         }
         toolbar.addView(applyButton, LinearLayout.LayoutParams(dp(94), dp(44)))
         surface.addView(toolbar, LinearLayout.LayoutParams(

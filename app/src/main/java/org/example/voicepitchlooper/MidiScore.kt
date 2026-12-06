@@ -299,8 +299,10 @@ class MidiScore private constructor(
     internal fun previewTimeline(loop: MidiLoop?, preview: MidiPreview): MidiPreviewTimeline {
         val (a, b) = sampleRange(loop)
         val ranges = when (preview) {
-            MidiPreview.A -> listOf(a to durationSamples)
-            MidiPreview.B -> listOf(maxOf(a, b - 120_000L) to b, a to durationSamples)
+            // Audition only the selected A/B interval. B auditions the seam once,
+            // then plays one complete A-to-B pass without entering the rest of the song.
+            MidiPreview.A -> listOf(a to b)
+            MidiPreview.B -> listOf(maxOf(a, b - 120_000L) to b, a to b)
         }
         return MidiPreviewTimeline(ranges)
     }
