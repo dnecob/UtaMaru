@@ -5,7 +5,7 @@ The app itself supports Japanese, Traditional Chinese, and English.<br>
 You can select your preferred language manually or use Auto to follow your device's language settings.<br>
 Development is focused on improving audio quality and stability.
 
-[![参考動画](https://img.youtube.com/vi/CMSrB6LopRk/mqdefault.jpg)](https://youtube.com/shorts/CMSrB6LopRk) [![参考動画](https://img.youtube.com/vi/lO9KqTh2F30/mqdefault.jpg)](https://youtube.com/shorts/lO9KqTh2F30) 
+[![参考動画](https://img.youtube.com/vi/CMSrB6LopRk/mqdefault.jpg)](https://youtube.com/shorts/CMSrB6LopRk) [![参考動画](https://img.youtube.com/vi/lO9KqTh2F30/mqdefault.jpg)](https://youtube.com/shorts/lO9KqTh2F30)<br>
 YouTube(Shorts)
 
 🎵Androidスマホへのマイク入力音声を楽譜の音程へリアルタイムで変換・出力。<br>
