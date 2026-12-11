@@ -2,9 +2,7 @@ package org.example.voicepitchlooper
 
 import android.content.Context
 import android.media.AudioAttributes
-import android.media.AudioDeviceInfo
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.AudioTimestamp
 import android.util.Log
@@ -17,7 +15,7 @@ import kotlin.math.pow
  * harmonics for small phone speakers that cannot reproduce C1-C3 fundamentals.
  * No pause/flush on each note: stopping the track can create clicking noises.
  */
-class NotePreviewPlayer(context: Context) : AutoCloseable {
+class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCloseable {
     private val lock = java.lang.Object()
     @Volatile private var closed = false
     private var requestedHz: Double? = null
@@ -26,7 +24,7 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
     @Volatile private var scoreBeat = 0
     @Volatile private var scorePosition = 0.0
 
-    fun startScore(notes: List<ScoreNote>, bpm: Int, startBeat: Int = 0) {
+    fun startScore(notes: List<ScoreNote>, bpm: Double, startBeat: Int = 0) {
         val synth = ScoreToneSynth(notes, bpm, initialBeat = startBeat)
         synchronized(lock) {
             if (closed) return
@@ -48,7 +46,6 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
 
     fun currentScoreBeat(): Int = scoreBeat
     fun currentScorePosition(): Double = scorePosition
-    private val appContext = context.applicationContext
     private val worker = Thread({ audioLoop() }, "utamaru-note-preview").apply {
         isDaemon = true
         start()
@@ -104,10 +101,8 @@ class NotePreviewPlayer(context: Context) : AutoCloseable {
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
             track = output
-            val manager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                ?.let { output.setPreferredDevice(it) }
+            // Leave routing to Android's media policy so wired and Bluetooth
+            // headphones can be used for score playback and note previews.
             // A low note can be inaudible on the phone's small speaker even at full PCM level.
             // Use the MEDIA volume control and an audible overtone-rich timbre.
             output.setVolume(0.65f)

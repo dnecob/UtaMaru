@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_tolerance_title">音準判定容許範圍</string>
+    <string name="staff_game_tolerance_percent">音準判定容許範圍：%1$d%%</string>
+    <string name="staff_game_tolerance_next_play">下次遊玩時生效</string>
+</resources>

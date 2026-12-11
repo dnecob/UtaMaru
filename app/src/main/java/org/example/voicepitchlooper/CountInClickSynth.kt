@@ -9,10 +9,10 @@ import kotlin.math.sin
  * Sample-accurate 8-beat count-in at 48 kHz. Kept Android-free to allow JVM tests.
  * The sound is a short, smooth two-partial click, not the overtone-rich score-note preview.
  */
-class CountInClickSynth(val bpm: Int, val sampleRate: Int = 48_000) {
+class CountInClickSynth(val bpm: Double, val sampleRate: Int = 48_000) {
     companion object { const val COUNT_IN_BEATS = 8 }
 
-    init { require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && sampleRate > 0) }
+    init { require(bpm in ScoreParser.MIN_BPM.toDouble()..ScoreParser.MAX_BPM.toDouble() && sampleRate > 0) }
 
     val beatStarts: IntArray = IntArray(COUNT_IN_BEATS) { beat ->
         (beat * sampleRate.toDouble() * 60.0 / bpm).roundToInt()

@@ -2,7 +2,7 @@
 <resources>
     <string name="ui_001">Android 12+  |  PCマイク対応・試験版 0.8.7.21</string>
     <string name="ui_002">楽譜を編集</string>
-    <string name="ui_003">例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4（1音=十六分音符、空白=十六分休符、#=半音上、数字=オクターブ）</string>
+    <string name="ui_003">例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4@80.1（1音=十六分音符、空白=十六分休符、#=半音上、数字=オクターブ、末尾の@以降=BPM）</string>
     <string name="ui_004">♫ 五線譜で楽譜を編集</string>
     <string name="ui_005">縦ドラッグで半音移動・1秒試聴。初期1小節・小節追加可能。</string>
     <string name="ui_006">楽譜プリセット</string>
@@ -26,7 +26,7 @@
     <string name="ui_026">直前の音程はループ末尾からも引き継ぎます。</string>
     <string name="ui_027">出力ブースト</string>
     <string name="ui_028">出力ブーストを調整</string>
-    <string name="ui_029">スマホ再生・PC送信に共通。0 dBは従来と同じ音量。再生中も変更可能。上げすぎるとノイズ・ハウリングの危険があります。音割れを抑えるため、ピークが大きい場合は増幅を自動制限します。</string>
+    <string name="ui_029">スマホ再生・PC送信に共通。0 dBは従来と同じ音量。再生中も変更可能。イヤホン出力を除き、上げすぎるとノイズ・ハウリングの危険があります。</string>
     <string name="ui_030">楽譜をテスト音で再生</string>
     <string name="ui_031">スマホで使う（スピーカー・イヤホン出力）</string>
     <string name="ui_032">マイク入力を音程変換して再生</string>
@@ -111,7 +111,7 @@
     <string name="ui_112">休符を挿入し、末尾に1小節追加しました</string>
     <string name="ui_113">休符を挿入しました</string>
     <string name="ui_114">選択マスを削除\n（後ろを詰める）</string>
-    <string name="ui_115">※ 4/4を維持：挿入時は末尾の休符を利用し、足りなければ1小節追加。削除後の末尾は休符になります。</string>
+    <string name="ui_115">※ 4/4を維持：挿入時は末尾の休符を利用し、足りなければ1小節追加。</string>
     <string name="ui_116">小節の追加・削除（1小節＝4拍）</string>
     <string name="ui_117">末尾に小節追加</string>
     <string name="ui_118">末尾に4小節追加</string>
@@ -184,7 +184,7 @@
     <string name="ui_186">表示言語</string>
     <string name="ui_187">自動（端末設定）</string>
     <string name="ui_188">言語の切り替えは停止中のみ行えます</string>
-    <string name="ui_dynamic_001">この楽譜：{0} BPM（変更は五線譜編集画面）</string>
+    <string name="ui_dynamic_001">この楽譜：{0} BPM（末尾の@または五線譜編集で変更）</string>
     <string name="ui_dynamic_002">現在：+{0} dB（最大約{1}倍）</string>
     <string name="ui_dynamic_004">休符：{0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
@@ -263,4 +263,5 @@
     <string name="staff_grid_quarter">四分音符</string>
     <string name="staff_grid_eighth">八分音符</string>
     <string name="staff_grid_sixteenth">十六分音符</string>
+    <string name="score_tempo_suffix_invalid">末尾の@の後に10～200のBPMを入力してください（例：@80.1）</string>
 </resources>

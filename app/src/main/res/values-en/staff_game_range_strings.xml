@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_range_title">Pitch tolerance table</string>
+    <string name="staff_game_range_pitch">Pitch</string>
+    <string name="staff_game_range_center">Target (Hz)</string>
+    <string name="staff_game_range_lower">Min (Hz)</string>
+    <string name="staff_game_range_upper">Max (Hz)</string>
+    <string name="staff_game_range_note">The range from the lower limit (inclusive) to the upper limit (exclusive) is the current tolerance range for each note.</string>
+    <string name="staff_game_range_close">Close</string>
+    <string name="staff_game_range_play_note">Play reference tone %1$s</string>
+    <string name="staff_game_count_none">No count-in</string>
+    <string name="staff_game_range_stop_note">Stop reference tone %1$s</string>
+    <string name="staff_game_range_listening">Listening — no pitch detected</string>
+    <string name="staff_game_range_input">Input: %1$s Hz (%2$s)</string>
+    <string name="staff_game_range_playing">Playing: %1$s (%2$s Hz)</string>
+    <string name="staff_game_range_mic_permission">Microphone permission required</string>
+    <string name="staff_game_range_mic_error">Unable to start microphone</string>
+    <string name="staff_game_noise_threshold_title">Noise suppression threshold</string>
+    <string name="staff_game_noise_threshold_percent">Noise suppression threshold: %1$d%%</string>
+</resources>

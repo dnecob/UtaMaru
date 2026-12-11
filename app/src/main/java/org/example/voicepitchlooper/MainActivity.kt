@@ -15,6 +15,8 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.Typeface
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -27,7 +29,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.ArrayAdapter
-import android.widget.Spinner
 import android.widget.RadioGroup
 import android.widget.RadioButton
 import android.widget.SeekBar
@@ -44,14 +45,15 @@ class MainActivity : Activity() {
     private lateinit var presetStatus: TextView
     private var currentPresetSlot: Int? = null
     private var loadedPresetScore: String? = null
-    private var loadedPresetBpm: Int? = null
-    private var currentBpm = ScoreParser.DEFAULT_BPM
+    private var loadedPresetBpm: Double? = null
+    private var currentBpm = ScoreParser.DEFAULT_BPM.toDouble()
     private lateinit var bpmStatus: TextView
     private var scoreEditor: PianoRollEditor? = null
     private var scoreLandscape = false
     // Retained while this activity lives, even after the editor dialog closes.
     private var editorHistory: PianoRollEditor.HistoryCarry? = null
     private var pendingEditorMicPermission: (() -> Unit)? = null
+    private var pendingGameMediaPermission: (() -> Unit)? = null
     private lateinit var info: TextView
     private lateinit var inputDetectionInfo: TextView
     private var shownPerfRevision = -1
@@ -91,10 +93,10 @@ class MainActivity : Activity() {
     private var activeMidiMode = false
     private var stoppingAudio = false
     private var speakerWarningShown = false
-    private lateinit var voiceEngineSpinner: Spinner
-    private lateinit var languageSpinner: Spinner
+    private lateinit var voiceEngineSpinner: OutlinedSpinner
+    private lateinit var languageSpinner: OutlinedSpinner
     private lateinit var pauseScoreOnSilenceCheck: CheckBox
-    private lateinit var cpuAffinitySpinner: Spinner
+    private lateinit var cpuAffinityCheck: CheckBox
     private lateinit var shortGapLegatoCheck: CheckBox
     private lateinit var noiseGateCheck: CheckBox
     private lateinit var noiseGateThresholdLabel: TextView
@@ -112,9 +114,11 @@ class MainActivity : Activity() {
         const val DEFAULT_PC_HOST = "127.0.0.1"
         const val REQUEST_MIDI_OPEN = 214
         const val REQUEST_MIDI_LIBRARY_PERMISSION = 215
+        const val REQUEST_GAME_MEDIA_PERMISSION = 216
         const val MIDI_LIBRARY_PERMISSION_ASKED = "midi_library_permission_asked"
         const val CPU_AFFINITY_MODE = "cpu_affinity_mode"
         const val MIDI_VELOCITY_FADE_IN = "midi_velocity_fade_in"
+        const val MIDI_CHORD_PRESENCE_DB = "midi_chord_presence_db"
         // New keys intentionally ignore stale settings from before the range UI was removed.
         const val PITCH_RANGE_MIN = "pitch_range_min_v2"
         const val PITCH_RANGE_MAX = "pitch_range_max_v2"
@@ -126,7 +130,7 @@ class MainActivity : Activity() {
     private lateinit var outputBoostLabel: TextView
     private lateinit var outputBoostSlider: SeekBar
     private var outputBoostDb = 0
-    private lateinit var restModeSpinner: Spinner
+    private lateinit var restModeSpinner: OutlinedSpinner
     private var restMode = RestPlaybackMode.HOLD_LAST
     private lateinit var engine: AudioEngine
     private var active = false
@@ -145,7 +149,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("ui_score_text", scoreInput.text.toString())
         outState.putString("ui_pc_host", pcHostInput.text.toString())
-        outState.putInt("ui_bpm", currentBpm)
+        outState.putDouble("ui_bpm_decimal", currentBpm)
         outState.putInt("ui_engine", voiceEngineSpinner.selectedItemPosition)
         outState.putBoolean("ui_pause_score_silence", pauseScoreOnSilenceCheck.isChecked)
         outState.putBoolean("ui_gate", noiseGateCheck.isChecked)
@@ -154,7 +158,7 @@ class MainActivity : Activity() {
         outState.putBoolean("ui_original_monitor", originalMonitorCheck.isChecked)
         outState.putInt("ui_preset_slot", currentPresetSlot ?: -1)
         outState.putString("ui_loaded_score", loadedPresetScore)
-        outState.putInt("ui_loaded_bpm", loadedPresetBpm ?: -1)
+        outState.putDouble("ui_loaded_bpm_decimal", loadedPresetBpm ?: -1.0)
         super.onSaveInstanceState(outState)
     }
 
@@ -220,7 +224,7 @@ class MainActivity : Activity() {
             scoreInput.setText(savedInstanceState.getString("ui_score_text", ScoreParser.DEFAULT_SCORE))
             pcHostInput.setText(savedInstanceState.getString("ui_pc_host",
                 audioSettings.getString(SAVED_PC_HOST, DEFAULT_PC_HOST) ?: DEFAULT_PC_HOST))
-            updateBpm(savedInstanceState.getInt("ui_bpm", ScoreParser.DEFAULT_BPM))
+            updateBpm(savedInstanceState.getDouble("ui_bpm_decimal", savedInstanceState.getInt("ui_bpm", ScoreParser.DEFAULT_BPM).toDouble()))
             // Old ordinal 4/5 referred to extra Signalsmith variants.
             voiceEngineSpinner.setSelection(
                 savedInstanceState.getInt("ui_engine", VoiceEngine.IMPROVED.ordinal)
@@ -240,7 +244,7 @@ class MainActivity : Activity() {
             originalMonitorCheck.isChecked = savedInstanceState.getBoolean("ui_original_monitor", false)
             currentPresetSlot = savedInstanceState.getInt("ui_preset_slot", -1).takeIf { it >= 0 }
             loadedPresetScore = savedInstanceState.getString("ui_loaded_score")
-            loadedPresetBpm = savedInstanceState.getInt("ui_loaded_bpm", -1).takeIf { it >= 0 }
+            loadedPresetBpm = savedInstanceState.getDouble("ui_loaded_bpm_decimal", savedInstanceState.getInt("ui_loaded_bpm", -1).toDouble()).takeIf { it >= 0 }?.let(::normalizeScoreBpm)
             refreshPresetButtons()
         }
         restoreMidiSelection()
@@ -282,15 +286,14 @@ class MainActivity : Activity() {
     }
 
     // Shared main-screen selector style, based on the original voice-engine selector.
-    private fun addOutlinedSpinner(parent: LinearLayout, spinner: Spinner) {
-        val selector = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(7).toFloat()
-                setColor(this@MainActivity.colors.selector)
-                setStroke(dp(1), this@MainActivity.colors.border)
-            }
+    private fun addOutlinedSpinner(parent: LinearLayout, spinner: OutlinedSpinner) {
+        val outline = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(7).toFloat()
+            setColor(this@MainActivity.colors.selector)
+            setStroke(dp(1), this@MainActivity.colors.border)
         }
+        val selector = FrameLayout(this).apply { background = outline }
         spinner.apply {
             background = ColorDrawable(Color.TRANSPARENT)
             minimumHeight = dp(50)
@@ -298,12 +301,18 @@ class MainActivity : Activity() {
         }
         selector.addView(spinner, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(50)))
-        selector.addView(label("▾", 23f, color = blue).apply {
+        val arrow = label("▾", 23f, color = blue).apply {
             gravity = Gravity.CENTER
             isClickable = false
             isFocusable = false
-        }, FrameLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT,
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        selector.addView(arrow, FrameLayout.LayoutParams(dp(32), ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.END or Gravity.CENTER_VERTICAL))
+        spinner.onExpandedChanged = { expanded ->
+            arrow.rotation = if (expanded) 180f else 0f
+            outline.setStroke(dp(1), if (expanded) blue else colors.border)
+        }
         add(parent, selector, 5)
     }
 
@@ -332,7 +341,7 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         add(root, label("楽譜を編集", 17f, true))
-        add(root, label("例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4（1音=十六分音符、空白=十六分休符、#=半音上、数字=オクターブ）", 13f, color = muted), 5)
+        add(root, label("例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4@80.1（1音=十六分音符、空白=十六分休符、#=半音上、数字=オクターブ、末尾の@以降=BPM）", 13f, color = muted), 5)
         scoreInput = EditText(this).apply {
             setSingleLine(true)
             setText(ScoreParser.DEFAULT_SCORE)
@@ -347,8 +356,13 @@ class MainActivity : Activity() {
             setOnClickListener { openGraphicalEditor() }
         }
         add(root, scoreEditorButton, 7)
-        bpmStatus = label("この楽譜：${currentBpm} BPM（変更は五線譜編集画面）", 12f, color = muted)
+        bpmStatus = label("この楽譜：${formatScoreBpm(currentBpm)} BPM（末尾の@または五線譜編集で変更）", 12f, color = muted)
         add(root, bpmStatus, 3)
+        scoreInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { refreshScoreBpmStatus() }
+        })
         add(root, label("楽譜プリセット", 16f, true), 16)
         presetStatus = label("保存した曲をタップして呼び出せます", 12f, color = muted)
         add(root, presetStatus, 3)
@@ -376,7 +390,7 @@ class MainActivity : Activity() {
         add(root, savePresetButton, 4)
         refreshPresetButtons()
         add(root, label("音声変換エンジン", 15f, true), 12)
-        voiceEngineSpinner = Spinner(this).apply {
+        voiceEngineSpinner = OutlinedSpinner(this).apply {
             contentDescription = UiLanguage.text(this@MainActivity, "音声変換エンジンを選択")
             val entries = VoiceEngine.entries.map { engine ->
                 if (engine.usesPitchEngine24() &&
@@ -476,24 +490,16 @@ class MainActivity : Activity() {
             override fun onNothingSelected(parent: android.widget.AdapterView<*>?) { }
         }
 
-        add(root, label(getString(R.string.cpu_affinity_title), 14f, true), 8)
-        cpuAffinitySpinner = Spinner(this).apply {
-            contentDescription = getString(R.string.cpu_affinity_title)
-            val entries = listOf(R.string.cpu_affinity_big, R.string.cpu_affinity_auto).map { getString(it) }
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, entries).also {
-                it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-            }
-            setSelection(if (settings.getString(CPU_AFFINITY_MODE, "BIG") == "AUTO") 1 else 0)
-            onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?,
-                                            position: Int, id: Long) {
-                    settings.edit().putString(CPU_AFFINITY_MODE,
-                        if (position == 1) "AUTO" else "BIG").apply()
-                }
-                override fun onNothingSelected(parent: android.widget.AdapterView<*>?) { }
+        cpuAffinityCheck = LocalizedCheckBox(this).apply {
+            text = getString(R.string.cpu_affinity_big)
+            textSize = 14f
+            isChecked = settings.getString(CPU_AFFINITY_MODE, "BIG") != "AUTO"
+            setOnCheckedChangeListener { _, checked ->
+                settings.edit().putString(CPU_AFFINITY_MODE,
+                    if (checked) "BIG" else "AUTO").apply()
             }
         }
-        addOutlinedSpinner(root, cpuAffinitySpinner)
+        add(root, cpuAffinityCheck, 8)
         add(root, label(getString(R.string.cpu_affinity_desc), 12f, color = muted), 2)
 
         // Keep this section compact: title and current range have no extra font padding.
@@ -519,7 +525,7 @@ class MainActivity : Activity() {
         add(root, label(getString(R.string.pitch_range_slider_desc), 12f, color = muted), 2)
 
         add(root, label("休符の音声出力", 15f, true), 10)
-        restModeSpinner = Spinner(this).apply {
+        restModeSpinner = OutlinedSpinner(this).apply {
             contentDescription = UiLanguage.text(this@MainActivity, "休符の音声出力")
             val choices = RestPlaybackMode.entries
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
@@ -568,9 +574,7 @@ class MainActivity : Activity() {
             })
         }
         add(root, outputBoostSlider, 2)
-        add(root, label("スマホ再生・PC送信に共通。0 dBは従来と同じ音量。" +
-            "再生中も変更可能。上げすぎるとノイズ・ハウリングの危険があります。" +
-            "音割れを抑えるため、ピークが大きい場合は増幅を自動制限します。",
+        add(root, label("再生中も変更可能。イヤホン出力を除き、上げすぎるとノイズ・ハウリングの危険があります。",
             12f, color = muted), 2)
 
         startTest = LocalizedButton(this).apply {
@@ -651,7 +655,7 @@ class MainActivity : Activity() {
         // The last control in the scrolling main screen, using the same outlined
         // selector style as the pitch conversion engine. All choices are persistent.
         add(root, label("表示言語", 15f, true), 22)
-        languageSpinner = Spinner(this).apply {
+        languageSpinner = OutlinedSpinner(this).apply {
             contentDescription = UiLanguage.text(this@MainActivity, "表示言語")
             val names = listOf(UiLanguage.text(this@MainActivity, "自動（端末設定）"),
                 "日本語", "繁體中文", "English")
@@ -761,9 +765,8 @@ class MainActivity : Activity() {
 
     private fun updateOutputBoostLabel() {
         if (::outputBoostLabel.isInitialized) {
-            val ratio = Math.pow(10.0, outputBoostDb / 20.0)
             outputBoostLabel.text = String.format(Locale.JAPAN,
-                "現在：+%d dB（最大約%.1f倍）", outputBoostDb, ratio)
+                "現在：+%d dB", outputBoostDb)
         }
     }
 
@@ -775,9 +778,24 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun updateBpm(value: Int) {
-        currentBpm = value.coerceIn(ScoreParser.MIN_BPM, ScoreParser.MAX_BPM)
-        bpmStatus.text = "この楽譜：${currentBpm} BPM（変更は五線譜編集画面）"
+    private fun updateBpm(value: Double) {
+        currentBpm = normalizeScoreBpm(value)
+        refreshScoreBpmStatus()
+    }
+
+    private fun refreshScoreBpmStatus() {
+        // Show a valid suffix immediately, without rewriting partially typed text.
+        val displayBpm = runCatching { splitScoreTextTempo(scoreInput.text.toString()).bpm }
+            .getOrNull() ?: currentBpm
+        bpmStatus.text = "この楽譜：${formatScoreBpm(displayBpm)} BPM（末尾の@または五線譜編集で変更）"
+    }
+
+    /** All consumers of the main score field use the same validation and tempo. */
+    private fun parseMainScore(): List<ScoreNote> {
+        val input = splitScoreTextTempo(scoreInput.text.toString())
+        val notes = ScoreParser.parseCompleteMeasures(input.scoreText)
+        input.bpm?.let(::updateBpm)
+        return notes
     }
 
     /** Permission is requested only when the user starts recording in the editor. */
@@ -820,10 +838,12 @@ class MainActivity : Activity() {
     }
 
     private fun hasUnsavedEdits(): Boolean {
-        val current = scoreInput.text.toString()
+        val current = runCatching { splitScoreTextTempo(scoreInput.text.toString()) }
+            .getOrNull() ?: return true
         val loaded = loadedPresetScore ?: ScoreParser.DEFAULT_SCORE
-        val savedBpm = loadedPresetBpm ?: ScoreParser.DEFAULT_BPM
-        return current != loaded || currentBpm != savedBpm
+        val savedBpm = loadedPresetBpm ?: ScoreParser.DEFAULT_BPM.toDouble()
+        // A suffix alone is not a score edit; compare its effective tempo separately.
+        return current.scoreText != loaded || (current.bpm ?: currentBpm) != savedBpm
     }
 
     private fun recallPreset(slot: Int) {
@@ -846,24 +866,25 @@ class MainActivity : Activity() {
     private fun selectSaveSlot() {
         if (active) return
         val score = try {
-            ScoreParser.serialize(ScoreParser.parseCompleteMeasures(scoreInput.text.toString()))
+            ScoreParser.serialize(parseMainScore())
         } catch (e: Exception) {
             scoreInput.error = UiLanguage.text(this, e.message.orEmpty())
             Toast.makeText(this, UiLanguage.text(this, "楽譜の入力を確認してください"), Toast.LENGTH_SHORT).show()
             return
         }
+        val bpm = currentBpm
         val captions = Array(3) { index ->
             val existing = presetStore.load(index)
             "${index + 1}番：${existing?.name ?: "（未保存）"}"
         }
         AlertDialog.Builder(this)
             .setTitle(UiLanguage.text(this, "保存先のプリセットを選択"))
-            .setItems(captions) { _, selected -> askPresetName(selected, score, currentBpm) }
+            .setItems(captions) { _, selected -> askPresetName(selected, score, bpm) }
             .setNegativeButton(UiLanguage.text(this, "キャンセル"), null)
             .show()
     }
 
-    private fun askPresetName(slot: Int, score: String, bpm: Int) {
+    private fun askPresetName(slot: Int, score: String, bpm: Double) {
         val old = presetStore.load(slot)
         val nameInput = EditText(this).apply {
             setSingleLine(true)
@@ -883,6 +904,7 @@ class MainActivity : Activity() {
                     // The saved text uses complete measures, including trailing rests.
                     scoreInput.setText(score)
                     scoreInput.setSelection(score.length)
+                    updateBpm(bpm)
                     currentPresetSlot = slot
                     loadedPresetScore = score
                     loadedPresetBpm = bpm
@@ -894,7 +916,7 @@ class MainActivity : Activity() {
 
     private fun openGraphicalEditor() {
         if (active) return
-        val parsed = try { ScoreParser.parseCompleteMeasures(scoreInput.text.toString()) }
+        val parsed = try { parseMainScore() }
                      catch (e: Exception) {
                          scoreInput.error = UiLanguage.text(this, e.message.orEmpty())
                          Toast.makeText(this, UiLanguage.text(this, "楽譜の文字入力を確認してください"), Toast.LENGTH_SHORT).show()
@@ -905,8 +927,11 @@ class MainActivity : Activity() {
             source = parsed,
             initialBpm = currentBpm,
             onSave = { scoreText, updatedBpm ->
-                scoreInput.setText(scoreText)
-                scoreInput.setSelection(scoreText.length)
+                // Only the editor's explicit Apply action reaches this callback.
+                // Keep trailing rest spaces before the tempo suffix.
+                val textWithTempo = "$scoreText@${formatScoreBpm(updatedBpm)}"
+                scoreInput.setText(textWithTempo)
+                scoreInput.setSelection(textWithTempo.length)
                 updateBpm(updatedBpm)
             },
             carriedHistory = editorHistory,
@@ -1003,6 +1028,8 @@ class MainActivity : Activity() {
         }
         private val buttons = mutableListOf<Button>()
         private var playing: Button? = null
+        private var playingMode: MidiPreview? = null
+        private var playingShift: Int? = null
         private var shownTimeStep = -1L
         private val playbackTime = label(getString(R.string.midi_loop_current_time, "—"), 14f, bold = true).apply {
             gravity = Gravity.CENTER
@@ -1118,19 +1145,34 @@ class MainActivity : Activity() {
             for ((i, id) in listOf(R.string.midi_loop_preview_a, R.string.midi_loop_preview_b).withIndex())
                 buttons.getOrNull(i)?.setText(id)
             playing = null
+            playingMode = null
+            playingShift = null
             rangeSlider.setPlaybackPosition(null)
             shownTimeStep = -1L
             playbackTime.text = getString(R.string.midi_loop_current_time, "—")
         }
         fun stop() { stopMidiPartPreview(); resetButtons() }
+        fun onOctaveChanged(newShift: Int) {
+            val button = playing ?: return
+            val mode = playingMode ?: return
+            if (playingShift == newShift || !enabled.isChecked || midiPartPreviewPlayer == null) return
+            // The native preview MIDI is transposed when built; restart the same
+            // A/B audition so a change during playback also takes effect.
+            startPreview(button, mode, newShift)
+        }
         private fun play(button: Button, mode: MidiPreview) {
             if (playing === button && midiPartPreviewPlayer != null) { stop(); return }
+            startPreview(button, mode, shift())
+        }
+        private fun startPreview(button: Button, mode: MidiPreview, octaveShift: Int) {
             stop()
             try {
                 val loop = selection()
                 val player = MidiPartPreviewPlayer(applicationContext)
                 midiPartPreviewPlayer = player; playing = button; button.setText(R.string.midi_loop_stop)
-                player.playSelected(source, parts, shift(), loop, mode, onPosition = { position ->
+                playingMode = mode
+                playingShift = octaveShift
+                player.playSelected(source, parts, octaveShift, loop, mode, onPosition = { position ->
                     if (midiPartPreviewPlayer === player) {
                         rangeSlider.setPlaybackPosition(position)
                         // Tenths of a second for a stable, readable live time display.
@@ -1169,6 +1211,32 @@ class MainActivity : Activity() {
         add(content, label(getString(R.string.midi_velocity_fade_in_hint), 12f, color = muted), 2)
     }
 
+    private fun midiChordPresenceDb(): Int = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
+        .getInt(MIDI_CHORD_PRESENCE_DB, ChordPresence.DEFAULT_DB).coerceIn(0, ChordPresence.MAX_DB)
+
+    private fun addMidiChordPresenceSetting(content: LinearLayout) {
+        val settings = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
+        val initialDb = midiChordPresenceDb()
+        val amountLabel = label(getString(R.string.midi_chord_presence_amount, initialDb), 14f, true)
+        add(content, amountLabel, 8)
+        add(content, SeekBar(this).apply {
+            max = ChordPresence.MAX_DB
+            progress = initialDb
+            contentDescription = amountLabel.text
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    amountLabel.text = getString(R.string.midi_chord_presence_amount, progress)
+                    seekBar?.contentDescription = amountLabel.text
+                    settings.edit().putInt(MIDI_CHORD_PRESENCE_DB, progress).apply()
+                }
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+        }, 1)
+        add(content, label(getString(R.string.midi_chord_presence_hint), 12f, color = muted), 2)
+    }
+
     private fun midiSettingsPanel(content: LinearLayout): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         addView(ScrollView(this@MainActivity).apply {
@@ -1190,6 +1258,21 @@ class MainActivity : Activity() {
 
     private fun hasMidiLibraryPermission(): Boolean =
         checkSelfPermission(midiLibraryPermission()) == PackageManager.PERMISSION_GRANTED
+
+    internal fun ensureGameMediaPermission(onGranted: () -> Unit) {
+        val missing = mutableListOf<String>()
+        if (!StaffGameBgmLibrary.canReadAudio(this)) missing.add(midiLibraryPermission())
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !StaffGameBgmLibrary.canReadVideo(this)) {
+            missing.add(Manifest.permission.READ_MEDIA_VIDEO)
+            if (android.os.Build.VERSION.SDK_INT >= 34)
+                missing.add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
+        }
+        if (missing.isEmpty()) onGranted()
+        else {
+            pendingGameMediaPermission = onGranted
+            requestPermissions(missing.toTypedArray(), REQUEST_GAME_MEDIA_PERMISSION)
+        }
+    }
 
     private fun requestMidiLibraryPermission() {
         getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).edit()
@@ -1296,7 +1379,7 @@ class MainActivity : Activity() {
         return MidiScore.parse(bytes.toByteArray())
     }
 
-    private fun createMidiOctaveSpinner(shift: Int): Spinner = Spinner(this).apply {
+    private fun createMidiOctaveSpinner(shift: Int): OutlinedSpinner = OutlinedSpinner(this).apply {
         minimumHeight = dp(48)
         contentDescription = UiLanguage.text(this@MainActivity, "MIDIオクターブ変更")
         adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
@@ -1332,7 +1415,7 @@ class MainActivity : Activity() {
         }
         var boostDb = preferredBoostDb.coerceIn(MidiScore.MIN_BOOST_DB, MidiScore.MAX_BOOST_DB)
         val refreshChecks = mutableListOf<() -> Unit>()
-        val previewButtons = mutableListOf<TextView>()
+        val previewButtons = mutableListOf<Button>()
         val boostColor = if (UiTheme.isDark(this)) Color.rgb(255, 100, 100) else Color.rgb(210, 40, 40)
         for ((index, part) in chosenSource.parts.withIndex()) {
             val partCaption = getString(R.string.midi_part_caption, part.channel + 1, part.name, part.count)
@@ -1414,17 +1497,19 @@ class MainActivity : Activity() {
             refreshChecks.add { updateCheck() }
             check.setOnClickListener { cycleCheck() }
             caption.setOnClickListener { cycleCheck() }
-            val playButton = TextView(this).apply {
+            val playButton = Button(this).apply {
                 text = "▶"
-                textSize = 19f
-                setTextColor(blue)
+                textSize = 14f
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(0, 0, 0, 0)
                 gravity = Gravity.CENTER
                 isClickable = true
                 isFocusable = true
                 contentDescription = getString(R.string.midi_part_preview_desc, partCaption)
-                val ripple = android.util.TypedValue()
-                if (theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true) &&
-                    ripple.resourceId != 0) setBackgroundResource(ripple.resourceId)
             }
             row.addView(playButton, LinearLayout.LayoutParams(dp(48), dp(48)))
             previewButtons.add(playButton)
@@ -1432,17 +1517,20 @@ class MainActivity : Activity() {
                 if (midiPartPreviewPlayer != null && playButton.text.toString() == "■") {
                     stopMidiPartPreview()
                     playButton.text = "▶"
+                    playButton.isSelected = false
                 } else {
                     stopMidiPartPreview()
-                    previewButtons.forEach { it.text = "▶" }
+                    previewButtons.forEach { it.text = "▶"; it.isSelected = false }
                     val player = MidiPartPreviewPlayer(applicationContext)
                     midiPartPreviewPlayer = player
                     playButton.text = "■"
+                    playButton.isSelected = true
                     player.play(chosenSource, part.id) { error ->
                         runOnUiThread {
                             if (midiPartPreviewPlayer === player) {
                                 midiPartPreviewPlayer = null
                                 playButton.text = "▶"
+                                playButton.isSelected = false
                                 if (error != null) Toast.makeText(this,
                                     UiLanguage.text(this, "MIDI試聴に失敗: ${error.message}"), Toast.LENGTH_LONG).show()
                             }
@@ -1547,6 +1635,13 @@ class MainActivity : Activity() {
                                  saved: MidiFileSettings?, fromPartSelection: Boolean) {
         val octaveSpinner = createMidiOctaveSpinner(initialShift)
         val controls = MidiLoopControls(source, chosen, initialLoop) { octaveSpinner.selectedItemPosition - 2 }
+        octaveSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?,
+                                        position: Int, id: Long) {
+                if (position in 0..2) controls.onOctaveChanged(position - 2)
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) { }
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(8), dp(22), dp(0))
@@ -1555,8 +1650,9 @@ class MainActivity : Activity() {
             addView(label("MIDIのオクターブ変更（全選択パート共通）", 14f),
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-            addView(octaveSpinner)
+            addOutlinedSpinner(this, octaveSpinner)
             addMidiVelocityFadeInSetting(this)
+            addMidiChordPresenceSetting(this)
             addView(controls.view)
         }
         val panel = midiSettingsPanel(content)
@@ -1719,6 +1815,13 @@ class MainActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_GAME_MEDIA_PERMISSION) {
+            val callback = pendingGameMediaPermission
+            pendingGameMediaPermission = null
+            if (StaffGameBgmLibrary.canReadAudio(this) || StaffGameBgmLibrary.canReadVideo(this)) callback?.invoke()
+            else Toast.makeText(this, R.string.staff_bgm_permission, Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == REQUEST_MIDI_LIBRARY_PERMISSION) {
             showMidiLibrary()
             return
@@ -1753,7 +1856,7 @@ class MainActivity : Activity() {
         if (active) return
         val selectedMidi = if (midiMode) midiPlan ?: error("MIDIの再生パートを選択してください") else null
         val score = if (directMic) emptyList() else if (selectedMidi != null) ScoreParser.parse("C4")
-                    else try { ScoreParser.parseCompleteMeasures(scoreInput.text.toString()) }
+                    else try { parseMainScore() }
                     catch (e: Exception) {
                         scoreInput.error = UiLanguage.text(this, e.message.orEmpty())
                         return
@@ -1773,11 +1876,12 @@ class MainActivity : Activity() {
                 originalMonitor = if (selectedMidi != null) false else originalMonitorCheck.isChecked,
                 directMic = directMic,
                 midiPlan = selectedMidi,
-                cpuAffinityMode = if (cpuAffinitySpinner.selectedItemPosition == 1)
-                    DspCpuAffinity.Mode.AUTO else DspCpuAffinity.Mode.BIG,
+                cpuAffinityMode = if (cpuAffinityCheck.isChecked)
+                    DspCpuAffinity.Mode.BIG else DspCpuAffinity.Mode.AUTO,
                 midiVelocityFadeInEnabled = selectedMidi != null &&
                     getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).getBoolean(MIDI_VELOCITY_FADE_IN, true),
-                shortGapLegatoEnabled = shortGapLegatoCheck.isChecked)
+                shortGapLegatoEnabled = shortGapLegatoCheck.isChecked,
+                midiChordPresenceDb = midiChordPresenceDb())
             // Only PC start actions can persist the destination; edits alone and
             // Android playback must never overwrite the last applied address.
             if (target == OutputTarget.PC) {
@@ -1800,7 +1904,7 @@ class MainActivity : Activity() {
             inputDetectionInfo.text = if (voiceMode) "音声入力: 検出なし" else "音声入力: —"
             showMonitor(if (selectedMidi != null) "MIDI音程変換起動中…（${selectedMidi.partCount}パート / 最大${selectedMidi.peakVoices}和音）" else
                 if (directMic) UiLanguage.text(this, "生マイクを起動中…（音程変換なし）") else
-                UiLanguage.text(this, "起動中…  |  ${score.size}音  |  $bpm BPM  |  音質: ${UiLanguage.text(this, voiceEngine.caption)}"))
+                UiLanguage.text(this, "起動中…  |  ${score.size}音  |  ${formatScoreBpm(bpm)} BPM  |  音質: ${UiLanguage.text(this, voiceEngine.caption)}"))
             setRunning(true)
         } catch (e: Exception) {
             showMonitorError(e.message ?: "開始に失敗しました")
@@ -1884,7 +1988,7 @@ class MainActivity : Activity() {
         pauseScoreOnSilenceCheck.isEnabled = !value
         shortGapLegatoCheck.isEnabled = !value
         noiseGateCheck.isEnabled = !value
-        cpuAffinitySpinner.isEnabled = !value
+        cpuAffinityCheck.isEnabled = !value
         pitchRangeSlider.isEnabled = !value
         noiseGateThresholdSlider.isEnabled = !value
         originalMonitorCheck.isEnabled = !value &&

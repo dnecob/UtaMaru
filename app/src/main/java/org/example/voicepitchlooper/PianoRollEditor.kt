@@ -1,28 +1,42 @@
 package org.example.voicepitchlooper
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.Dialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.app.AlertDialog
 import android.graphics.Canvas
+import android.graphics.LinearGradient
 import android.graphics.Rect
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.graphics.Shader
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.DecelerateInterpolator
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.SeekBar
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
+import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,6 +45,7 @@ import android.widget.Toast
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Compact grand-staff editor. The internal slot is a sixteenth note; the editing grid is selectable.
@@ -41,13 +56,13 @@ import kotlin.math.roundToInt
 class PianoRollEditor(
     private val activity: MainActivity,
     source: List<ScoreNote>,
-    initialBpm: Int,
-    private val onSave: (String, Int) -> Unit,
+    initialBpm: Double,
+    private val onSave: (String, Double) -> Unit,
     carriedHistory: HistoryCarry? = null,
     private val onHistorySaved: (HistoryCarry) -> Unit
 ) {
     private val model = ScoreEditorModel(source).apply { ensureAtLeastBeats(ScoreParser.SLOTS_PER_BAR) }
-    private var editorBpm = initialBpm.coerceIn(ScoreParser.MIN_BPM, ScoreParser.MAX_BPM)
+    private var editorBpm = normalizeScoreBpm(initialBpm)
     private lateinit var tempoLabel: TextView
     private lateinit var tempoBar: SeekBar
     private lateinit var autoAdvanceCheck: CheckBox
@@ -62,20 +77,23 @@ class PianoRollEditor(
     // intentionally does not create a history entry; an uncommitted draft is
     // added once on exit when the score text actually changed.
     data class EditorSnapshot(
-        val notes: List<ScoreNote>, val bpm: Int, val beat: Int, val octave: Int
+        val notes: List<ScoreNote>, val bpm: Double, val beat: Int, val octave: Int
     )
     /** A carried undo stack is valid only for the main screen score it came from. */
     data class HistoryCarry(
         val mainScoreText: String,
-        val mainBpm: Int,
+        val mainBpm: Double,
         val undoStates: List<EditorSnapshot>
     )
     private val undoHistory = java.util.ArrayDeque<EditorSnapshot>()
     private val maxUndoLevels = 30
     private val enteringScoreText = ScoreParser.serialize(source)
-    private val enteringBpm = initialBpm.coerceIn(ScoreParser.MIN_BPM, ScoreParser.MAX_BPM)
+    private val enteringBpm = normalizeScoreBpm(initialBpm)
     private val initiallyDisplayedScore = ScoreParser.serialize(model.notes())
     private var appliedToMain = false
+    // Baseline for each visit to the editing panel, not the initial dialog only.
+    private var editingBaselineNotes = model.notes()
+    private var editingBaselineBpm = editorBpm
     init {
         // Reopening the same score reuses the complete history, including any
         // draft saved when returning without tapping "変更を反映".
@@ -125,8 +143,889 @@ class PianoRollEditor(
 
     private val preview = NotePreviewPlayer(activity)
     private var selected = 0
-    private var gridSlots = 4
+    private val editorSettings = activity.getSharedPreferences("utamaru_editor_settings", Context.MODE_PRIVATE)
+    private var editingGridSlots = 4
+    private var gameGridSlots = editorSettings.getInt("game_grid_slots", 4).let {
+        if (it == 1 || it == 2 || it == 4) it else 4
+    }
+    private val gridSlots: Int get() = if (gameMode) gameGridSlots else editingGridSlots
     private val gridButtons = mutableListOf<Button>()
+    private var gameMode = false
+    private var returnToEditingAfterGameStop = false
+    private var gameSystemBackCallback: OnBackInvokedCallback? = null
+    // Persist screen-relative position globally, independent of score and orientation.
+    private var gameBarFraction = editorSettings.getFloat("game_bar_fraction", 0.5f).let {
+        if (it.isFinite()) it.coerceIn(0f, 1f) else 0.5f
+    }
+    private lateinit var scoreViewport: GameScoreViewport
+    private lateinit var gameModeButton: Button
+    private lateinit var editingControls: LinearLayout
+    private lateinit var gameControls: LinearLayout
+    private var editingScrollY = 0
+    private lateinit var gamePlayButton: Button
+    private lateinit var gamePlayRow: LinearLayout
+    private lateinit var gameResultLabel: TextView
+    private var gameResultAnimator: ValueAnimator? = null
+    private val gameCountButtons = mutableListOf<Button>()
+    private var commonGameCountInBeats = staffGameValidCount(
+        editorSettings.getInt("game_count_in_beats", 4)) ?: 4
+    private var gameCountInBeats = commonGameCountInBeats
+    private fun selectGameCount(beats: Int, userSelection: Boolean = false) {
+        if (gameCapture != null) return
+        gameCountInBeats = staffGameValidCount(beats) ?: commonGameCountInBeats
+        // Loading a song overrides the active value, not the common preference.
+        if (userSelection) {
+            commonGameCountInBeats = gameCountInBeats
+            editorSettings.edit().putInt("game_count_in_beats", commonGameCountInBeats).apply()
+        }
+        gameCountButtons.forEachIndexed { index, b ->
+            val active = STAFF_GAME_COUNT_OPTIONS[index] == gameCountInBeats
+            b.setTextColor(if (active) blue else ink)
+            b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+            b.isSelected = active
+        }
+    }
+    private var gameTolerancePercent = editorSettings.getInt("game_pitch_tolerance_percent", 3)
+        .coerceIn(1, 15)
+    private lateinit var gameToleranceBar: SeekBar
+    private lateinit var gameToleranceLabel: TextView
+    private var gameNoiseThresholdPercent = editorSettings.getInt("game_noise_threshold_percent", 100)
+        .coerceIn(50, 500).let { 50 + (it - 50) / 5 * 5 }
+    private lateinit var gameNoiseThresholdBar: SeekBar
+    private lateinit var gameNoiseThresholdLabel: TextView
+    private fun updateGameNoiseThresholdLabel() {
+        gameNoiseThresholdLabel.text = activity.getString(R.string.staff_game_noise_threshold_percent,
+            gameNoiseThresholdPercent)
+    }
+    private lateinit var gamePitchRangeButton: Button
+    private fun updateGameToleranceLabel() {
+        gameToleranceLabel.text = activity.getString(R.string.staff_game_tolerance_percent, gameTolerancePercent)
+    }
+    private var gameRangeDialog: AlertDialog? = null
+    private var gameRangeMonitor: StaffGameRangePitchMonitor? = null
+    private var gameRangeResume: (() -> Unit)? = null
+
+    /** Reference table for the currently selected difficulty (the next play). */
+    private fun showGamePitchRangeTable() {
+        if (closed || !gameMode || gameCapture != null || gameRangeDialog != null) return
+        val ratio = StaffGameTiming(editorBpm, model.size, gameCountInBeats,
+            gameTolerancePercent).pitchToleranceRatio
+        lateinit var rangeDialog: AlertDialog
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(colors.surface)
+            setPadding(dp(12), dp(4), dp(12), 0)
+        }
+        val titleRow = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(TextView(activity).apply {
+                text = activity.getString(R.string.staff_game_range_title)
+                textSize = 18f
+                setTextColor(ink)
+                setTypeface(null, Typeface.BOLD)
+                gravity = Gravity.CENTER_VERTICAL
+                maxLines = 2
+                setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1,
+                    android.util.TypedValue.COMPLEX_UNIT_SP)
+            }, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(Button(activity).apply {
+                text = activity.getString(R.string.staff_game_range_close)
+                isAllCaps = false
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = 0
+                minimumHeight = 0
+                setPadding(dp(12), 0, dp(12), 0)
+                setOnClickListener { rangeDialog.dismiss() }
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
+        }
+        content.addView(titleRow)
+        content.addView(TextView(activity).apply {
+            text = activity.getString(R.string.staff_game_tolerance_percent, gameTolerancePercent)
+            textSize = 16f
+            setTextColor(ink)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        })
+        append(content, TextView(activity).apply {
+            text = activity.getString(R.string.staff_game_range_note)
+            textSize = 12f
+            setTextColor(muted)
+        }, 4)
+        val status = TextView(activity).apply {
+            textSize = 15f
+            setTextColor(blue)
+            setTypeface(null, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            maxLines = 1
+            text = activity.getString(R.string.staff_game_range_listening)
+        }
+        append(content, status, 6)
+        val rowHeight = dp(44)
+        // Match the same reference frequencies used for the table and the game.
+        val rowFrequencies = ArrayList<Double>(72)
+        val rows = object : LinearLayout(activity) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            var detectedHz: Double? = null
+                set(value) { field = value; invalidate() }
+            init { orientation = VERTICAL; setWillNotDraw(false) }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                // Keep the octave bands, then highlight every matching row.
+                paint.color = colors.toolbar
+                for (octave in 0 until 6 step 2) {
+                    val top = (octave * 12 * rowHeight).toFloat()
+                    canvas.drawRect(0f, top, width.toFloat(), top + 12 * rowHeight, paint)
+                }
+                val hz = detectedHz ?: return
+                paint.color = Color.argb(80, 0, 200, 83)
+                for (i in rowFrequencies.indices) {
+                    if (staffGamePitchMatches(hz, rowFrequencies[i], ratio)) {
+                        val top = (i * rowHeight).toFloat()
+                        canvas.drawRect(0f, top, width.toFloat(), top + rowHeight, paint)
+                    }
+                }
+            }
+        }
+        var lastTouch = 0L
+        val scroll = object : ScrollView(activity) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                lastTouch = android.os.SystemClock.uptimeMillis()
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply {
+            isVerticalScrollBarEnabled = true
+            addView(rows)
+        }
+        fun hzText(hz: Double) = String.format(java.util.Locale.ROOT, "%.3f", hz)
+        fun showInput(hz: Double?) {
+            val valid = hz?.takeIf { it.isFinite() && it > 0.0 }
+            rows.detectedHz = valid
+            status.text = if (valid == null) activity.getString(R.string.staff_game_range_listening) else {
+                val midi = 95 - staffGameRangeRow(valid).roundToInt()
+                val note = pitchNames[Math.floorMod(midi, 12)] + (Math.floorDiv(midi, 12) - 1)
+                activity.getString(R.string.staff_game_range_input, hzText(valid), note)
+            }
+            // Follow the detected pitch when it leaves the visible region, but
+            // allow the user to browse the table without fighting auto-scroll.
+            if (valid != null && scroll.height > 0 &&
+                android.os.SystemClock.uptimeMillis() - lastTouch > 3000L) {
+                val y = ((staffGameRangeRow(valid) + 0.5) * rowHeight).toInt()
+                    .coerceIn(0, (rows.height - 1).coerceAtLeast(0))
+                if (y < scroll.scrollY || y >= scroll.scrollY + scroll.height) {
+                    scroll.scrollTo(0, (y - scroll.height / 2).coerceIn(0,
+                        (rows.height - scroll.height).coerceAtLeast(0)))
+                }
+            }
+        }
+        var granted = false
+        var activeButton: Button? = null
+        var micReadyAt = 0L
+        var micFailed = false
+        fun visible() = !closed && gameMode && gameRangeDialog === rangeDialog && rangeDialog.isShowing
+        val resumeMic = object : Runnable {
+            override fun run() {
+                if (!visible() || !granted || activeButton != null || micFailed || gameRangeMonitor != null) return
+                val wait = micReadyAt - android.os.SystemClock.uptimeMillis()
+                if (wait > 0L) { handler.postDelayed(this, wait); return }
+                lateinit var capture: StaffGameRangePitchMonitor
+                capture = StaffGameRangePitchMonitor(onPitch = { hz ->
+                    handler.post {
+                        if (visible() && activeButton == null && gameRangeMonitor === capture &&
+                            android.os.SystemClock.uptimeMillis() >= micReadyAt) showInput(hz)
+                    }
+                }, onDone = { error ->
+                    handler.post {
+                        if (gameRangeMonitor === capture) {
+                            gameRangeMonitor = null
+                            if (visible() && error != null && activeButton == null) {
+                                micFailed = true
+                                rows.detectedHz = null
+                                status.text = activity.getString(R.string.staff_game_range_mic_error)
+                            } else gameRangeResume?.invoke()
+                        }
+                    }
+                }, noiseThresholdPercent = gameNoiseThresholdPercent)
+                gameRangeMonitor = capture
+                try { capture.start() } catch (e: Exception) {
+                    gameRangeMonitor = null
+                    micFailed = true
+                    status.text = activity.getString(R.string.staff_game_range_mic_error)
+                }
+            }
+        }
+        fun scheduleMic() {
+            handler.removeCallbacks(resumeMic)
+            if (visible() && granted && activeButton == null && !micFailed) handler.post(resumeMic)
+        }
+        fun resetActiveButton() {
+            activeButton?.let {
+                it.text = "▶"
+                it.isSelected = false
+                it.contentDescription = activity.getString(R.string.staff_game_range_play_note, it.tag as String)
+            }
+            activeButton = null
+        }
+        fun stopReference() {
+            preview.silence()
+            resetActiveButton()
+            // Let queued playback drain before listening again, especially over Bluetooth.
+            micReadyAt = android.os.SystemClock.uptimeMillis() + 250L
+            showInput(null)
+            if (!granted) status.text = activity.getString(R.string.staff_game_range_mic_permission)
+            if (micFailed) status.text = activity.getString(R.string.staff_game_range_mic_error)
+            scheduleMic()
+        }
+        val autoStop = Runnable { if (visible() && activeButton != null) stopReference() }
+        fun toggleReference(button: Button, hz: Double, note: String) {
+            if (!visible()) return
+            handler.removeCallbacks(autoStop)
+            if (activeButton === button) { stopReference(); return }
+            resetActiveButton()
+            activeButton = button
+            button.text = "■"
+            button.isSelected = true
+            button.contentDescription = activity.getString(R.string.staff_game_range_stop_note, note)
+            handler.removeCallbacks(resumeMic)
+            gameRangeMonitor?.stop()
+            rows.detectedHz = null
+            status.text = activity.getString(R.string.staff_game_range_playing, note, hzText(hz))
+            preview.play(hz, 10_000)
+            handler.postDelayed(autoStop, 10_000L)
+        }
+        fun tableRow(values: List<String>, header: Boolean, previewHz: Double? = null): LinearLayout =
+            LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                if (header) setBackgroundColor(colors.toolbar)
+                values.forEachIndexed { i, value ->
+                    val cell = TextView(activity).apply {
+                        text = value
+                        textSize = 13f
+                        setTextColor(ink)
+                        gravity = if (i == 0) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.END
+                        maxLines = 1
+                        setHorizontallyScrolling(false)
+                        setPadding(dp(3), dp(2), dp(3), dp(2))
+                        if (header) setTypeface(null, Typeface.BOLD)
+                        setAutoSizeTextTypeUniformWithConfiguration(9, 13, 1,
+                            android.util.TypedValue.COMPLEX_UNIT_SP)
+                    }
+                    addView(cell, LinearLayout.LayoutParams(0, rowHeight, if (i == 0) 0.75f else 1f))
+                    if (i == 0) {
+                        val playView = if (previewHz == null) View(activity) else Button(activity).apply {
+                            text = "▶"
+                            textSize = 14f
+                            isAllCaps = false
+                            minWidth = 0
+                            minimumWidth = 0
+                            minHeight = 0
+                            minimumHeight = 0
+                            setPadding(0, 0, 0, 0)
+                            gravity = Gravity.CENTER
+                            tag = value
+                            contentDescription = activity.getString(R.string.staff_game_range_play_note, value)
+                            setOnClickListener { toggleReference(this, previewHz, value) }
+                        }
+                        addView(playView, LinearLayout.LayoutParams(dp(44), rowHeight))
+                    }
+                }
+            }
+        append(content, tableRow(listOf(
+            activity.getString(R.string.staff_game_range_pitch),
+            activity.getString(R.string.staff_game_range_center),
+            activity.getString(R.string.staff_game_range_lower),
+            activity.getString(R.string.staff_game_range_upper)
+        ), header = true), 8)
+        for (octave in 6 downTo 1) {
+            for (name in pitchNames.reversed()) {
+                val note = "$name$octave"
+                val hz = ScoreParser.parse(note).single().frequency ?: continue
+                rowFrequencies.add(hz)
+                rows.addView(tableRow(listOf(note, hzText(hz), hzText(hz / ratio),
+                    hzText(hz * ratio)), header = false, previewHz = hz))
+            }
+        }
+        // Use all remaining dialog height for the scrollable rows. The title,
+        // explanation, input status and column headings remain fixed above them.
+        content.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        rangeDialog = AlertDialog.Builder(activity)
+            .setView(content)
+            .create()
+        gameRangeDialog = rangeDialog
+        gameRangeResume = { scheduleMic() }
+        rangeDialog.setOnDismissListener {
+            if (gameRangeDialog === rangeDialog) {
+                gameRangeDialog = null
+                gameRangeResume = null
+                gameRangeMonitor?.stop()
+                handler.removeCallbacks(resumeMic)
+                handler.removeCallbacks(autoStop)
+                preview.silence()
+            }
+        }
+        rangeDialog.show()
+        // Preserve the platform dialog width, but let the table fill the
+        // available window height rather than reserving a bottom button panel.
+        rangeDialog.window?.let { window ->
+            window.setLayout(window.attributes.width, ViewGroup.LayoutParams.MATCH_PARENT)
+        }
+        preview.silence()
+        micReadyAt = android.os.SystemClock.uptimeMillis() + 250L
+        status.text = activity.getString(R.string.staff_game_range_mic_permission)
+        activity.ensureEditorMicrophonePermission {
+            if (visible()) {
+                granted = true
+                if (activeButton == null) showInput(null)
+                scheduleMic()
+            }
+        }
+    }
+
+    private var gameMatchedSlots = 0.0
+    private val gameTempoButtons = mutableListOf<Button>()
+    private var gameCapture: StaffGamePitchCapture? = null
+    private var gameTiming: StaffGameTiming? = null
+    private var gameRunning = false
+    private var gameDisplayedSeconds = 0.0
+    private var gameStartToken = 0
+    private val gameTrace = ArrayList<StaffGamePitchSpan>()
+    private val gameRestTrace = ArrayList<StaffGameRestSpan>()
+    private val gameHitEffects = StaffGameHitEffects()
+    private val gameUiStep = object : Runnable {
+        override fun run() {
+            if (closed || !gameRunning) return
+            if (gameTiming == null || gameCapture == null) return
+            scoreViewport.invalidate()
+            if (gameBgm != null && ::gameBgmTrack.isInitialized) gameBgmTrack.invalidate()
+            scoreViewport.postOnAnimation(this)
+        }
+    }
+
+    private fun setGamePlaybackUi() {
+        if (!::gamePlayButton.isInitialized) return
+        val busy = gameCapture != null
+        gamePlayButton.text = if (gameRunning) "■Stop" else "▶Play"
+        gamePlayButton.isEnabled = gameRunning || !busy
+        gameModeButton.isEnabled = !busy
+        gridButtons.forEach { it.isEnabled = !busy }
+        gameTempoButtons.forEach { it.isEnabled = !busy }
+        gameCountButtons.forEach { it.isEnabled = !busy }
+        gameToleranceBar.isEnabled = !busy
+        gameToleranceLabel.isEnabled = !busy
+        gameNoiseThresholdBar.isEnabled = !busy
+        gameNoiseThresholdLabel.isEnabled = !busy
+        gamePitchRangeButton.isEnabled = !busy
+        updateBgmUi()
+        tempoLabel.isEnabled = !busy
+        tempoBar.isEnabled = !busy
+        if (busy) {
+            scoreScrollbar.isEnabled = false
+            scrollLeftButton.isEnabled = false
+            scrollRightButton.isEnabled = false
+        }
+        updateScrollbar()
+    }
+
+    private fun appendGamePitch(timing: StaffGameTiming, from: Double, to: Double, hz: Double?) {
+        appendStaffGamePitch(gameTrace, timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
+        appendStaffGameRest(gameRestTrace, timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
+        gameMatchedSlots += staffGameMatchedSlots(timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
+        gameHitEffects.onPitch(timing, from, to, hz, gameTrace.lastOrNull(), SystemClock.uptimeMillis())
+        scoreView.invalidate()
+    }
+
+    private fun clearGameResult() {
+        gameResultAnimator?.removeAllUpdateListeners()
+        gameResultAnimator?.cancel()
+        gameResultAnimator = null
+        if (::gameResultLabel.isInitialized) gameResultLabel.text = ""
+    }
+
+    private fun displayGameResult(percent: Double) {
+        val value = percent.coerceIn(0.0, 100.0)
+        val amount = value / 100.0
+        val red = (128.0 + 127.0 * amount).roundToInt()
+        val gray = (128.0 * (1.0 - amount)).roundToInt()
+        gameResultLabel.setTextColor(ink)
+        // Keep the localized caption legible while reserving space for the large number.
+        val text = activity.getString(R.string.staff_game_sync_rate, value)
+        val numberStart = text.indexOfFirst { it.isDigit() }
+        val styled = SpannableString(text)
+        if (numberStart > 0) styled.setSpan(RelativeSizeSpan(0.65f), 0, numberStart,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        // Keep the caption in the theme's normal text color; animate only the percentage.
+        if (numberStart >= 0) styled.setSpan(ForegroundColorSpan(Color.rgb(red, gray, gray)),
+            numberStart, styled.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        gameResultLabel.text = styled
+    }
+
+    private fun animateGameResult(percent: Double) {
+        clearGameResult()
+        if (closed || !gameMode) return
+        val target = percent.coerceIn(0.0, 100.0)
+        displayGameResult(0.0)
+        if (target == 0.0) return
+        gameResultAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1200L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { animation ->
+                if (!closed && gameMode) {
+                    displayGameResult(target * (animation.animatedValue as Float).toDouble())
+                }
+            }
+            start()
+        }
+    }
+
+    private var gameBgm: StaffGameBgm? = null
+    private val gameBgmStore = StaffGameBgmStore(activity)
+    private lateinit var gameBgmTrack: GameBgmTrackView
+    private lateinit var gameBgmAddButton: Button
+    private lateinit var gameBgmRemoveButton: Button
+    private lateinit var gameBgaView: StaffGameBgaView
+    private lateinit var gameBgaControls: LinearLayout
+    private lateinit var gameBgaLabel: TextView
+    private lateinit var gameBgaBar: SeekBar
+    private var gameBgmDialog: AlertDialog? = null
+    private var gameBgmRequest = 0
+    private fun scoreDurationMs(): Long = (model.size * 15000.0 / editorBpm).roundToLong()
+    private fun updateBgmLead() {
+        if (!::scoreView.isInitialized) return
+        val offset = if (gameMode) gameBgm?.offsetMs ?: 0L else 0L
+        val lead = staffGameBgmLeadingPixels(offset, scoreView.beatWidth, editorBpm)
+        if (scoreView.updateGameLeadPixels(lead)) {
+            scoreViewport.invalidate()
+            updateScrollbar()
+        }
+    }
+    private fun updateBgmUi() {
+        if (!::gameBgmTrack.isInitialized) return
+        gameBgmTrack.visibility = if (gameMode && gameBgm != null) View.VISIBLE else View.GONE
+        updateBgmLead()
+        gameBgmTrack.invalidate()
+        if (!::gameBgmAddButton.isInitialized) return
+        val available = gameCapture == null
+        gameBgmAddButton.isEnabled = available
+        gameBgmRemoveButton.isEnabled = available && gameBgm != null
+        val video = gameBgm?.takeIf { gameMode && it.file.isVideo }
+        if (::gameBgaControls.isInitialized) {
+            gameBgaControls.visibility = if (video != null) View.VISIBLE else View.GONE
+            gameBgaBar.isEnabled = available
+            gameBgaLabel.isEnabled = available
+            val transparency = video?.bgaTransparency ?: 50
+            gameBgaBar.progress = transparency / 5
+            gameBgaLabel.text = activity.getString(R.string.staff_bga_transparency, transparency)
+            gameBgaBar.contentDescription = gameBgaLabel.text
+        }
+        if (::gameBgaView.isInitialized) gameBgaView.configure(video)
+    }
+    private fun assignBgm(value: StaffGameBgm?) {
+        gameBgm = value?.copy(offsetMs = staffGameBgmOffset(value.offsetMs, value.file.durationMs, scoreDurationMs()))
+        gameTrace.clear()
+        gameRestTrace.clear()
+        clearGameResult()
+        updateBgmUi()
+        scoreViewport.invalidate()
+        scoreView.invalidate()
+    }
+    private fun chooseGameBgm() {
+        if (closed || !gameMode || gameCapture != null) return
+        val request = ++gameBgmRequest
+        activity.ensureGameMediaPermission {
+            if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@ensureGameMediaPermission
+            val loading = AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
+                .setMessage(R.string.staff_bgm_scanning).setNegativeButton(android.R.string.cancel) { _, _ -> gameBgmRequest++ }.create()
+            loading.setOnCancelListener { gameBgmRequest++ }
+            gameBgmDialog = loading
+            loading.setOnDismissListener { if (gameBgmDialog === loading) gameBgmDialog = null }
+            loading.show()
+            Thread({
+                val result = runCatching { StaffGameBgmLibrary.scan(activity.applicationContext) }
+                handler.post {
+                    if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@post
+                    loading.dismiss()
+                    gameBgmDialog = null
+                    result.fold(onSuccess = { entries ->
+                        if (entries.isEmpty()) {
+                            AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
+                                .setMessage(R.string.staff_bgm_no_files)
+                                .setPositiveButton(android.R.string.ok, null).show()
+                        } else showGameBgmList(entries, request)
+                    }, onFailure = { bgmError(it) })
+                }
+            }, "utamaru-game-bgm-library").start()
+        }
+    }
+    private fun showGameBgmList(entries: List<StaffGameBgmFile>, request: Int) {
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
+        content.addView(TextView(activity).apply {
+            setText(R.string.staff_bgm_library_note); textSize = 12f; setTextColor(muted)
+        })
+        val search = EditText(activity).apply {
+            setSingleLine(true); setHint(R.string.midi_library_search); textSize = 15f
+        }
+        content.addView(search)
+        val list = android.widget.ListView(activity)
+        var visible = entries
+        val adapter = android.widget.ArrayAdapter<String>(activity, android.R.layout.simple_list_item_1,
+            visible.map { "${it.name}\n${it.folder}" }.toMutableList())
+        list.adapter = adapter
+        content.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+            minOf(dp(380), activity.resources.displayMetrics.heightPixels * 48 / 100)))
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun afterTextChanged(s: android.text.Editable?) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                val q = s?.toString()?.trim().orEmpty()
+                visible = entries.filter { it.name.contains(q, true) || it.folder.contains(q, true) }
+                adapter.clear(); adapter.addAll(visible.map { "${it.name}\n${it.folder}" })
+                adapter.notifyDataSetChanged()
+            }
+        })
+        val chooser = AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
+            .setView(content).setNegativeButton(android.R.string.cancel, null).create()
+        gameBgmDialog = chooser
+        chooser.setOnDismissListener { if (gameBgmDialog === chooser) gameBgmDialog = null }
+        list.setOnItemClickListener { _, _, position, _ ->
+            val item = visible.getOrNull(position) ?: return@setOnItemClickListener
+            if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@setOnItemClickListener
+            // Changing BGM is also a release of the current file. Save before
+            // looking up the next file, including when it has the same key.
+            if (!saveCurrentGameBgm()) return@setOnItemClickListener
+            chooser.dismiss()
+            val loading = AlertDialog.Builder(activity).setMessage(R.string.staff_bgm_opening)
+                .setNegativeButton(android.R.string.cancel) { _, _ -> gameBgmRequest++ }.create()
+            loading.setOnCancelListener { gameBgmRequest++ }
+            gameBgmDialog = loading
+            loading.setOnDismissListener { if (gameBgmDialog === loading) gameBgmDialog = null }
+            loading.show()
+            Thread({
+                val result = runCatching {
+                    val file = StaffGameBgmLibrary.resolve(activity.applicationContext, item)
+                    val saved = gameBgmStore.load(file)
+                    file to saved
+                }
+                handler.post {
+                    if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@post
+                    loading.dismiss(); gameBgmDialog = null
+                    result.fold(onSuccess = { (file, saved) ->
+                        if (saved != null && staffGameNeedsScoreConfirmation(
+                                gameBgm != null, model.notes(), saved.notes)) {
+                            showGameScoreConfirmation(file, saved, request)
+                        } else {
+                            loadGameBgm(file, saved, replaceScore = true)
+                        }
+                    }, onFailure = { bgmError(it) })
+                }
+            }, "utamaru-game-bgm-open").start()
+        }
+        chooser.show()
+        chooser.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+    }
+    private fun showGameScoreConfirmation(file: StaffGameBgmFile, saved: StaffGameSavedScore, request: Int) {
+        val confirmation = AlertDialog.Builder(activity)
+            .setTitle(R.string.staff_bgm_restore_score_title)
+            .setMessage(activity.getString(R.string.staff_bgm_restore_score_message, file.name))
+            .setPositiveButton(R.string.staff_bgm_restore_score_yes) { _, _ ->
+                if (!closed && gameMode && request == gameBgmRequest && gameCapture == null)
+                    loadGameBgm(file, saved, replaceScore = true)
+            }
+            .setNegativeButton(R.string.staff_bgm_restore_score_keep) { _, _ ->
+                if (!closed && gameMode && request == gameBgmRequest && gameCapture == null)
+                    loadGameBgm(file, saved, replaceScore = false)
+            }
+            .setCancelable(false).create()
+        gameBgmDialog = confirmation
+        confirmation.setOnDismissListener { if (gameBgmDialog === confirmation) gameBgmDialog = null }
+        confirmation.show()
+    }
+
+    private fun loadGameBgm(file: StaffGameBgmFile, saved: StaffGameSavedScore?, replaceScore: Boolean) {
+        val next = staffGameResolveBgmSettings(
+            model.notes(), editorBpm, gameCountInBeats, commonGameCountInBeats, saved, replaceScore)
+        // Capture the actual draft before changing notes or BPM. Avoid duplicate undo points.
+        if (next.notes != model.notes() || next.bpm != editorBpm) remember(snapshot())
+        // Detach the outgoing BGM before changing duration/tempo, so it cannot be clamped
+        // using the incoming score's settings. It was already saved before the lookup.
+        gameBgm = null
+        if (next.notes != model.notes()) {
+            model.restoreNotes(next.notes)
+            selected = 0
+        }
+        updateTempo(next.bpm)
+        selectGameCount(next.countInBeats)
+        refreshScore()
+        timeline.scrollTo(0, 0)
+        updateUndoButton()
+        assignBgm(StaffGameBgm(file, next.offsetMs, saved?.bgaTransparency ?: 50))
+    }
+
+    private fun bgmError(error: Throwable) {
+        if (!closed) AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_error)
+            .setMessage(error.message ?: error.javaClass.simpleName).setPositiveButton(android.R.string.ok, null).show()
+    }
+    private fun saveCurrentGameBgm(): Boolean {
+        val bgm = gameBgm ?: return true
+        // The same model is edited in both panels. It is also safe to save while
+        // game capture is active: capture only reads the score and its settings.
+        return try {
+            gameBgmStore.save(bgm, model.notes(), editorBpm, gameCountInBeats)
+            true
+        } catch (e: Exception) {
+            errorToast(e)
+            false
+        }
+    }
+    private fun removeGameBgm() {
+        if (closed || !gameMode || gameCapture != null) return
+        if (saveCurrentGameBgm()) {
+            assignBgm(null)
+            selectGameCount(commonGameCountInBeats)
+        }
+    }
+    private fun setBgmOffset(ms: Long) {
+        val bgm = gameBgm ?: return
+        val next = staffGameBgmOffset(ms, bgm.file.durationMs, scoreDurationMs())
+        if (next == bgm.offsetMs) return
+        gameBgm = bgm.copy(offsetMs = next)
+        updateBgmLead()
+        if (gameTrace.isNotEmpty() || gameRestTrace.isNotEmpty() || gameResultLabel.text.isNotEmpty()) {
+            gameTrace.clear(); gameRestTrace.clear(); clearGameResult(); scoreViewport.invalidate(); scoreView.invalidate()
+        }
+        gameBgmTrack.invalidate()
+    }
+    private fun askBgmOffset() {
+        val bgm = gameBgm ?: return
+        if (gameCapture != null) return
+        val field = EditText(activity).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true)
+            setText(String.format(java.util.Locale.US, "%.3f", bgm.offsetMs / 1000.0))
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_offset_title)
+            .setMessage(R.string.staff_bgm_offset_note).setView(field)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                field.text.toString().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
+                    ?.let { setBgmOffset((it * 1000.0).roundToLong()) }
+            }.show()
+    }
+    /** One lightweight clip, drawn in the exact same time coordinate as the staff. */
+    private inner class GameBgmTrackView(context: Context) : View(context) {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private var downX = 0f
+        private var downOffset = 0L
+        private var dragging = false
+        private var clipTouched = false
+        private var cachedBgm: StaffGameBgm? = null
+        private var cachedInfo = ""
+        private fun pixelsPerMs() = staffGamePixelsPerMs(scoreView.beatWidth, editorBpm)
+        private fun firstNoteX(): Double = if (gameRunning && gameTiming != null) {
+            scoreViewport.barCenterX() - gameTiming!!.slotAt(gameDisplayedSeconds) * scoreView.beatWidth
+        } else (timeline.left + scoreView.left + scoreView.gameLeadPixels + scoreView.beatLeft(0) - timeline.scrollX).toDouble()
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val bgm = gameBgm ?: return
+            canvas.drawColor(colors.panel)
+            val scale = pixelsPerMs()
+            val zero = firstNoteX()
+            val start = zero + bgm.offsetMs * scale
+            val end = start + bgm.file.durationMs * scale
+            paint.color = muted; paint.textSize = dp(11).toFloat()
+            if (cachedBgm != bgm) {
+                cachedBgm = bgm
+                cachedInfo = activity.getString(R.string.staff_bgm_track_info, bgm.offsetMs / 1000.0, bgm.file.durationMs / 1000.0)
+            }
+            val left = start.coerceIn(0.0, width.toDouble()).toFloat()
+            val right = end.coerceIn(0.0, width.toDouble()).toFloat()
+            val top = 0f; val bottom = (height - dp(18)).toFloat()
+            if (right > left && bottom > top) {
+                paint.color = colors.selection
+                canvas.drawRect(left, top, right, bottom, paint)
+                paint.color = blue; paint.strokeWidth = dp(2).toFloat()
+                // Do not draw a false boundary when the clip extends offscreen.
+                if (start >= 0.0 && start <= width) canvas.drawLine(left, top, left, bottom, paint)
+                if (end >= 0.0 && end <= width) canvas.drawLine(right, top, right, bottom, paint)
+                val save = canvas.save()
+                canvas.clipRect(left, top, right, bottom)
+                paint.color = ink; paint.textSize = dp(12).toFloat()
+                canvas.drawText(bgm.file.name, left + dp(5), top + dp(16), paint)
+                canvas.restoreToCount(save)
+            }
+            paint.color = muted; paint.textSize = dp(11).toFloat()
+            canvas.drawText(cachedInfo, dp(5).toFloat(), bottom + dp(13), paint)
+        }
+        override fun performClick(): Boolean { super.performClick(); askBgmOffset(); return true }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (gameCapture != null) return true
+            val bgm = gameBgm ?: return false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x; downOffset = bgm.offsetMs; dragging = false
+                    val start = firstNoteX() + bgm.offsetMs * pixelsPerMs()
+                    clipTouched = event.y < height - dp(18) && event.x >= start - dp(8) &&
+                        event.x <= start + bgm.file.durationMs * pixelsPerMs() + dp(8)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (clipTouched && event.pointerCount == 1) {
+                        val dx = event.x - downX
+                        if (abs(dx) >= dp(3)) dragging = true
+                        // The lead-in grows/shrinks with the clip. Use the original
+                        // offset and finger displacement, not the moving score origin,
+                        // to avoid feedback or jumps when crossing score zero.
+                        if (dragging) setBgmOffset(downOffset + (dx / pixelsPerMs()).roundToLong())
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    if (!dragging) performClick()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> { parent?.requestDisallowInterceptTouchEvent(false); return true }
+            }
+            return true
+        }
+    }
+
+    private fun toggleGamePlay() {
+        if (gameRunning) { stopGamePlay(); return }
+        if (closed || !gameMode || gameCapture != null || recorder != null || countInActive) return
+        // Save the score as soon as Play is pressed, even if the user then
+        // cancels the output warning or microphone permission request.
+        if (!saveCurrentGameBgm()) return
+        if (gameBgm?.file?.hasAudio == true && !StaffGameBgmLibrary.hasExternalOutput(activity)) {
+            AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_route_title)
+                .setMessage(R.string.staff_bgm_route_message)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.staff_bgm_continue) { _, _ -> startGamePlay() }.show()
+        } else startGamePlay()
+    }
+
+    private fun startGamePlay() {
+        if (gameRunning) { stopGamePlay(); return }
+        if (closed || !gameMode || gameCapture != null || recorder != null || countInActive ||
+            gameRangeDialog != null) return
+        val token = ++gameStartToken
+        // Closing the table releases its AudioRecord on the worker. Do not open a
+        // second microphone until that release finishes, even for an immediate Play.
+        if (gameRangeMonitor != null) {
+            gameRangeMonitor?.stop()
+            gameRangeResume = {
+                gameRangeResume = null
+                if (!closed && token == gameStartToken) startGamePlay()
+            }
+            return
+        }
+        activity.ensureEditorMicrophonePermission {
+            if (closed || !gameMode || token != gameStartToken || gameCapture != null ||
+                recorder != null || countInActive || scoreViewport.width <= 0) return@ensureEditorMicrophonePermission
+            preview.silence()
+            timeline.scrollTo(0, 0)
+            gameTrace.clear()
+            gameRestTrace.clear()
+            gameHitEffects.clear()
+            gameMatchedSlots = 0.0
+            clearGameResult()
+            val timing = StaffGameTiming(editorBpm, model.size, gameCountInBeats, gameTolerancePercent,
+                bgmOffsetMs = gameBgm?.offsetMs ?: 0L)
+            gameTiming = timing
+            gameDisplayedSeconds = 0.0
+            gameBgaView.updateFrameReady(false)
+            val wantsVideo = gameBgm?.let { it.file.isVideo && it.bgaTransparency < 100 } == true
+            val surface = if (wantsVideo) gameBgaView.acquireSurface() else null
+            if (wantsVideo && surface == null) Toast.makeText(activity,
+                R.string.staff_bga_audio_fallback, Toast.LENGTH_LONG).show()
+            lateinit var capture: StaffGamePitchCapture
+            capture = StaffGamePitchCapture(activity.applicationContext, editorBpm, timing,
+                onPitch = { from, to, hz ->
+                    handler.post {
+                        if (!closed && gameRunning && gameCapture === capture)
+                            appendGamePitch(timing, from, to, hz)
+                    }
+                },
+                onDone = { error ->
+                    handler.post {
+                        if (gameCapture === capture) {
+                            // Only a naturally completed play produces a result.
+                            // All pitch callbacks precede this callback on the UI handler.
+                            if (!closed && gameRunning && error == null) {
+                                val percent = (100.0 * gameMatchedSlots / timing.slotCount).coerceIn(0.0, 100.0)
+                                animateGameResult(percent)
+                            } else {
+                                clearGameResult()
+                            }
+                            gameCapture = null
+                            resetGameView()
+                            if (returnToEditingAfterGameStop) {
+                                returnToEditingAfterGameStop = false
+                                if (!closed && gameMode) toggleGameMode()
+                            }
+                            if (!closed && error != null) Toast.makeText(activity,
+                                activity.getString(R.string.staff_game_capture_error) + " (" + error + ")",
+                                Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }, bgm = gameBgm, noiseThresholdPercent = gameNoiseThresholdPercent,
+                bgaSurface = surface,
+                onVideoFrame = { ready -> handler.post {
+                    if (!closed && gameRunning && gameCapture === capture) gameBgaView.updateFrameReady(ready)
+                } },
+                onVideoSize = { w, h -> handler.post {
+                    if (!closed && gameRunning && gameCapture === capture) gameBgaView.updateUnknownSize(w, h)
+                } },
+                onVideoFallback = { handler.post {
+                    if (!closed && gameRunning && gameCapture === capture) {
+                        gameBgaView.updateFrameReady(false)
+                        Toast.makeText(activity, R.string.staff_bga_audio_fallback, Toast.LENGTH_LONG).show()
+                    }
+                } })
+            gameCapture = capture
+            gameRunning = true
+            setGamePlaybackUi()
+            scoreViewport.invalidate()
+            scoreViewport.postOnAnimation(gameUiStep)
+            try { capture.start() } catch (e: Exception) {
+                surface?.release()
+                gameCapture = null
+                clearGameResult()
+                resetGameView()
+                errorToast(e)
+            }
+        }
+    }
+
+    private fun resetGameView() {
+        gameRunning = false
+        if (::gameBgaView.isInitialized) gameBgaView.updateFrameReady(false)
+        gameHitEffects.clear()
+        gameTiming = null
+        if (::scoreViewport.isInitialized) {
+            scoreViewport.removeCallbacks(gameUiStep)
+            scoreViewport.invalidate()
+        }
+        if (closed) return
+        timeline.scrollTo(0, 0)
+        scoreView.invalidate()
+        setGamePlaybackUi()
+    }
+
+    private fun stopGamePlay() {
+        gameStartToken++
+        if (gameCapture == null && !gameRunning) return
+        gameCapture?.stop()
+        clearGameResult()
+        resetGameView()
+    }
     private fun aligned(step: Int) = (step.coerceIn(0, model.size - 1) / gridSlots) * gridSlots
     // In button-entry mode, pitch keys write the current beat and optionally
     // advance. The octave keys only choose the pitch register for future input.
@@ -243,6 +1142,210 @@ class PianoRollEditor(
         ).apply { topMargin = dp(margin) })
     }
 
+    /** The judgment bar belongs to the viewport, not the scrollable staff. */
+    private inner class GameScoreViewport(context: Context) : FrameLayout(context) {
+        private val barPaint = Paint().apply { color = blue }
+        private val hitPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val hitDensity = resources.displayMetrics.density
+        private val hitRingColor = Color.rgb(0, 185, 135)
+        private val hitParticleColor = Color.rgb(45, 205, 140)
+        // Three directions per burst; alternate to keep consecutive hits varied.
+        private val hitDx = floatArrayOf(0f, 0.866f, -0.866f, 0.5f, 0.5f, -1f)
+        private val hitDy = floatArrayOf(-1f, 0.5f, 0.5f, -0.866f, 0.866f, 0f)
+
+        private fun drawHitEffects(canvas: Canvas) {
+            val now = SystemClock.uptimeMillis()
+            val x = barCenterX().toFloat()
+            for (burst in gameHitEffects.bursts) {
+                if (burst.startedMs < 0L) continue
+                val age = now - burst.startedMs
+                if (age < 0L || age >= StaffGameHitEffects.LIFE_MS) continue
+                // Two delayed wavefronts with soft shoulders and a bright crest.
+                // Simple translucent strokes: no blur, bitmap or shader allocation.
+                val y = scoreView.gamePitchViewportY(burst.hz)
+                hitPaint.style = Paint.Style.STROKE
+                for (wave in 0..1) {
+                    val phase = (age - wave * StaffGameHitEffects.WAVE_DELAY_MS).toFloat() /
+                        StaffGameHitEffects.WAVE_LIFE_MS
+                    if (phase < 0f || phase >= 1f) continue
+                    val fade = 1f - phase
+                    val rise = (phase * 12f).coerceAtMost(1f)
+                    val opacity = fade * rise * (if (wave == 0) 1f else 0.72f)
+                    val radius = (3f + 27f * phase) * hitDensity
+                    hitPaint.color = hitRingColor
+                    hitPaint.strokeWidth = (7f - 3f * phase) * hitDensity
+                    hitPaint.alpha = (30f * opacity).toInt()
+                    canvas.drawCircle(x, y, radius, hitPaint)
+                    hitPaint.strokeWidth = (4f - 1.5f * phase) * hitDensity
+                    hitPaint.alpha = (72f * opacity).toInt()
+                    canvas.drawCircle(x, y, radius, hitPaint)
+                    hitPaint.strokeWidth = (1.5f - 0.7f * phase) * hitDensity
+                    hitPaint.alpha = (200f * opacity).toInt()
+                    canvas.drawCircle(x, y, radius, hitPaint)
+                }
+
+                val particleAge = age.toFloat() / 280f
+                if (particleAge >= 1f) continue
+                val particleFade = 1f - particleAge
+                val distance = (4f + 17f * particleAge) * hitDensity
+                val radius = (1f + 0.7f * particleFade) * hitDensity
+                val first = if (burst.alternate) 3 else 0
+                hitPaint.style = Paint.Style.FILL
+                for (i in first until first + 3) {
+                    val px = x + hitDx[i] * distance
+                    val py = y + hitDy[i] * distance
+                    hitPaint.color = hitParticleColor
+                    hitPaint.alpha = (230f * particleFade).toInt()
+                    canvas.drawCircle(px, py, radius, hitPaint)
+                    hitPaint.color = Color.WHITE
+                    hitPaint.alpha = (220f * particleFade).toInt()
+                    canvas.drawCircle(px, py, radius * 0.48f, hitPaint)
+                }
+            }
+        }
+        private val frequencyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink
+            typeface = Typeface.DEFAULT_BOLD
+            textSize = (12f * resources.displayMetrics.scaledDensity).coerceAtMost(dp(16).toFloat())
+            textAlign = Paint.Align.CENTER
+        }
+        private val frequencyBackground = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.staffBackground
+        }
+        private var cachedFrequencyHz: Double? = null
+        private var cachedFrequencyText = "— Hz"
+        private val barWidth = 3f // Physical pixels, matching the playback bar.
+        private val travel: Float get() = (width.toFloat() - barWidth).coerceAtLeast(0f)
+        private var dragging = false
+
+        fun barCenterX(): Double = (gameBarFraction * travel).roundToInt() + barWidth / 2.0
+
+        private fun moveBar(x: Float) {
+            if (gameCapture != null || travel <= 0f) return
+            gameBarFraction = ((x - barWidth / 2f) / travel).coerceIn(0f, 1f)
+            invalidate()
+            if (::gameBgmTrack.isInitialized) gameBgmTrack.invalidate()
+        }
+
+        private fun saveBarPosition() {
+            editorSettings.edit().putFloat("game_bar_fraction", gameBarFraction).apply()
+        }
+
+        /** Look up an already captured, half-open pitch interval at the bar's score coordinate. */
+        private fun pitchSpanAtSlot(slot: Double): StaffGamePitchSpan? {
+            var lo = 0
+            var hi = gameTrace.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (gameTrace[mid].endSlot <= slot) lo = mid + 1 else hi = mid
+            }
+            val span = gameTrace.getOrNull(lo) ?: return null
+            return if (slot >= span.startSlot && slot < span.endSlot) span else null
+        }
+
+        private fun drawFrequencyAtBar(canvas: Canvas) {
+            // Review only: the stored trace already contains the original Hz values.
+            // No extra microphone samples, pitch calculations or per-frame recording.
+            if (gameCapture != null || gameRunning ||
+                (gameTrace.isEmpty() && gameResultLabel.text.isEmpty())) return
+            val slot = (barCenterX() - timeline.left - scoreView.left + timeline.scrollX -
+                scoreView.gameLeadPixels - scoreView.beatLeft(0)) / scoreView.beatWidth
+            val span = pitchSpanAtSlot(slot)
+            val hz = span?.hz
+            // Use the recorded judgment even when adjacent spans have identical Hz.
+            frequencyPaint.color = if (span?.matchesTarget == true) Color.rgb(0, 200, 83) else ink
+            if (hz != cachedFrequencyHz) {
+                cachedFrequencyHz = hz
+                cachedFrequencyText = if (hz == null) "— Hz" else
+                    String.format(java.util.Locale.US, "%.3f Hz", hz)
+            }
+            val halfWidth = frequencyPaint.measureText(cachedFrequencyText) / 2f + dp(3)
+            val center = if (width >= halfWidth * 2f)
+                barCenterX().toFloat().coerceIn(halfWidth, width - halfWidth) else width / 2f
+            val baseline = dp(1) - frequencyPaint.ascent()
+            val bottom = baseline + frequencyPaint.descent() + dp(1)
+            canvas.drawRoundRect(center - halfWidth, 0f, center + halfWidth, bottom,
+                dp(2).toFloat(), dp(2).toFloat(), frequencyBackground)
+            canvas.drawText(cachedFrequencyText, center, baseline, frequencyPaint)
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            if (::gameBgaView.isInitialized && gameBgaView.visibility == View.VISIBLE) {
+                gameBgaView.measure(MeasureSpec.makeMeasureSpec(measuredWidth, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(measuredHeight, MeasureSpec.EXACTLY))
+            }
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            val timing = gameTiming
+            val capture = gameCapture
+            if (gameRunning && timing != null && capture != null) {
+                // Short microphone reads may change the estimated clock by a fraction of
+                // a frame. Never move the displayed score backwards during a run.
+                gameDisplayedSeconds = maxOf(gameDisplayedSeconds, capture.elapsedSeconds()).coerceAtMost(timing.endSeconds)
+                val translation = timing.translationAt(gameDisplayedSeconds, barCenterX(),
+                    scoreView.beatLeft(0).toDouble(), scoreView.beatWidth)
+                // A virtual, signed scroll position permits the lead-in and tail to pass
+                // the fixed bar without HorizontalScrollView clamping either edge.
+                val save = canvas.save()
+                canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+                // Draw the fixed video layer, not the horizontally scrolling staff child.
+                val bgaVisible = gameBgaView.visibility == View.VISIBLE
+                if (bgaVisible) drawChild(canvas, gameBgaView, drawingTime)
+                scoreView.drawGameFrame(canvas, translation.toFloat(),
+                    transparentBackground = bgaVisible && gameBgaView.frameReady)
+                canvas.restoreToCount(save)
+            } else {
+                super.dispatchDraw(canvas)
+            }
+            if (!gameMode || !::scoreView.isInitialized || width <= 0 || height <= 0) return
+            // Overlay in viewport coordinates, AFTER the scrollable child is drawn.
+            // Moving the score (including by its navigator) never moves this bar.
+            val left = (gameBarFraction * travel).roundToInt().toFloat()
+            val save = canvas.save()
+            canvas.clipRect(0f, 0f, width.toFloat(), height.toFloat())
+            canvas.drawRect(left, scoreView.judgmentBarTop(), left + barWidth,
+                scoreView.judgmentBarBottom(), barPaint)
+            if (gameRunning && timing != null && capture != null) drawHitEffects(canvas)
+            drawFrequencyAtBar(canvas)
+            canvas.restoreToCount(save)
+        }
+
+        override fun onInterceptTouchEvent(event: MotionEvent): Boolean =
+            if (gameMode) true else super.onInterceptTouchEvent(event)
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            if (!gameMode) return super.onTouchEvent(event)
+            if (gameCapture != null) return true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragging = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    moveBar(event.x)
+                }
+                MotionEvent.ACTION_MOVE -> if (dragging && event.pointerCount == 1) moveBar(event.x)
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        if (event.pointerCount == 1) moveBar(event.x)
+                        saveBarPosition()
+                    }
+                    dragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    performClick()
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (dragging) saveBarPosition()
+                    dragging = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            return true
+        }
+
+        override fun performClick(): Boolean { super.performClick(); return true }
+    }
+
     /**
      * Broaden hit testing without changing the SeekBar's measured height, position or drawing.
      * The surface receives DOWN before its child ScrollView / score panel. Forward only taps
@@ -268,7 +1371,7 @@ class PianoRollEditor(
             scoreSwipeViewport = viewport
         }
 
-        // allowAbove=false for BPM: the -1/+1 and numeric input controls are just above it.
+        // The score navigator alone uses an expanded hit zone.
         fun registerSlider(slider: SeekBar, allowAbove: Boolean) {
             sliders.add(slider to allowAbove)
         }
@@ -276,6 +1379,8 @@ class PianoRollEditor(
         private fun beginScoreSwipeIfInside(event: MotionEvent) {
             scoreSwipeCandidate = false
             scoreSwipeActive = false
+            // In game mode all direct staff touches belong to the judgment bar.
+            if (gameMode) return
             val top = scoreSwipeTop ?: return
             val viewport = scoreSwipeViewport ?: return
             if (!viewport.isEnabled) return
@@ -304,7 +1409,14 @@ class PianoRollEditor(
                 getLocationOnScreen(surfacePosition)
                 val touchX = (surfacePosition[0] + event.x).toInt()
                 val touchY = (surfacePosition[1] + event.y).toInt()
+                val insideGameStaff = gameMode && ::scoreViewport.isInitialized &&
+                    IntArray(2).let { position ->
+                        scoreViewport.getLocationOnScreen(position)
+                        touchX >= position[0] && touchX < position[0] + scoreViewport.width &&
+                            touchY >= position[1] && touchY < position[1] + scoreViewport.height
+                    }
                 for ((slider, allowAbove) in sliders) {
+                    if (insideGameStaff) break
                     if (!slider.isEnabled || slider.visibility != View.VISIBLE ||
                         slider.width <= 0 || slider.height <= 0) continue
                     val visible = Rect()
@@ -317,12 +1429,6 @@ class PianoRollEditor(
                     val hit = Rect(sliderPosition[0], sliderPosition[1] - upper,
                         sliderPosition[0] + slider.width,
                         sliderPosition[1] + slider.height + lower)
-                    // Avoid responding for a BPM slider outside its scrolled viewport.
-                    if (slider === tempoBar) {
-                        val viewport = Rect()
-                        if (!editorScrolling.getGlobalVisibleRect(viewport) ||
-                            !hit.intersect(viewport)) continue
-                    }
                     val withinHit = hit.contains(touchX, touchY)
                     val withinOriginal = visible.contains(touchX, touchY)
                     if (withinHit && !withinOriginal) {
@@ -480,20 +1586,26 @@ class PianoRollEditor(
     }
 
     // BPM changes alone do not create entries in the undo history.
-    private fun updateTempo(value: Int) {
-        val next = value.coerceIn(ScoreParser.MIN_BPM, ScoreParser.MAX_BPM)
+    private fun updateTempo(value: Double) {
+        if (gameCapture != null) return
+        val next = normalizeScoreBpm(value)
         if (editorBpm != next) stopPlayback()
         editorBpm = next
-        if (::tempoLabel.isInitialized) tempoLabel.text = "${editorBpm} BPM  （タップで数値入力）"
-        if (::tempoBar.isInitialized && tempoBar.progress != editorBpm - ScoreParser.MIN_BPM)
-            tempoBar.progress = editorBpm - ScoreParser.MIN_BPM
+        if (::gameBgmTrack.isInitialized) {
+            gameBgm?.let { setBgmOffset(it.offsetMs) }
+            updateBgmLead()
+            gameBgmTrack.invalidate()
+        }
+        if (::tempoLabel.isInitialized) tempoLabel.text = "${formatScoreBpm(editorBpm)} BPM  （タップで数値入力）"
+        if (::tempoBar.isInitialized && tempoBar.progress != editorBpm.roundToInt() - ScoreParser.MIN_BPM)
+            tempoBar.progress = editorBpm.roundToInt() - ScoreParser.MIN_BPM
     }
 
     private fun askExactTempo() {
         val field = EditText(activity).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true)
-            setText(editorBpm.toString())
+            setText(formatScoreBpm(editorBpm))
             setSelectAllOnFocus(true)
         }
         AlertDialog.Builder(activity)
@@ -501,8 +1613,8 @@ class PianoRollEditor(
             .setView(field)
             .setNegativeButton(UiLanguage.text(activity, "キャンセル"), null)
             .setPositiveButton(UiLanguage.text(activity, "設定")) { _, _ ->
-                val number = field.text.toString().toIntOrNull()
-                if (number == null || number !in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM)
+                val number = parseScoreBpm(field.text.toString())
+                if (number == null)
                     Toast.makeText(activity, UiLanguage.text(activity, "10～200の数字を入力してください"), Toast.LENGTH_SHORT).show()
                 else updateTempo(number)
             }.show()
@@ -552,7 +1664,7 @@ class PianoRollEditor(
                 if (!closed && countInActive && token == countdownToken) {
                     countdownDisplay.text = remaining.toString()
                     countdownDisplay.visibility = View.VISIBLE
-                    recordingStatus.text = "録音開始まで $remaining カウント（${editorBpm} BPM）"
+                    recordingStatus.text = "録音開始まで $remaining カウント（${formatScoreBpm(editorBpm)} BPM）"
                 }
             },
             onFinished = { failure ->
@@ -597,7 +1709,7 @@ class PianoRollEditor(
                         if (midi == null) model.setRest(target, gridSlots)
                         else model.setPitch(target, midi % 12, midi / 12 - 1, gridSlots)
                         scoreView.invalidate()
-                        recordingStatus.text = "録音中：第${target / 16 + 1}小節・${target % 16 + 1}番目の十六分音符位置を記録（${editorBpm} BPM）"
+                        recordingStatus.text = "録音中：第${target / 16 + 1}小節・${target % 16 + 1}番目の十六分音符位置を記録（${formatScoreBpm(editorBpm)} BPM）"
                     }
                 }
             },
@@ -632,24 +1744,15 @@ class PianoRollEditor(
         val sourceButton = if (fromStart) recordButton else recordFromSelectionButton
         activity.ensureEditorMicrophonePermission {
             if (closed || recorder != null || countInActive) return@ensureEditorMicrophonePermission
-            AlertDialog.Builder(activity)
-                .setTitle(UiLanguage.text(activity, if (fromStart) "先頭から録音" else "選択位置から録音"))
-                .setMessage(
-                    UiLanguage.text(activity,
-                        "第${startBeat / 16 + 1}小節の${startBeat % 16 + 1}番目の十六分音符位置から録音します。") +
-                    UiLanguage.text(activity,
-                        "BPMに合わせた音付き8カウント後、選択した音符単位で上書きします。" +
-                        "録音していない部分はそのまま残ります。" +
-                        "録音内容は「戻す」で取り消せます。")
-                )
-                .setNegativeButton(UiLanguage.text(activity, "キャンセル"), null)
-                .setPositiveButton(UiLanguage.text(activity, "録音開始")) { _, _ -> beginCountdown(startBeat, sourceButton) }
-                .show()
+            beginCountdown(startBeat, sourceButton)
         }
     }
 
     /** Also called by MainActivity.onStop(), so capture never continues in background. */
     fun stopRecording() {
+        gameRangeDialog?.dismiss()
+        gameRangeMonitor?.stop()
+        stopGamePlay()
         if (countInActive) {
             countInActive = false
             countdownToken++
@@ -676,7 +1779,7 @@ class PianoRollEditor(
             if (!::scoreScrollbar.isInitialized) return@post
             val available = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
             scoreScrollbar.max = max(1, available)
-            scoreScrollbar.isEnabled = available > 0
+            scoreScrollbar.isEnabled = gameCapture == null && available > 0
             scoreScrollbar.progress = timeline.scrollX.coerceIn(0, available)
             updateScrollStatus()
         }
@@ -686,7 +1789,7 @@ class PianoRollEditor(
     private var displayedScrollMeasureCount = -1
     private fun updateScrollStatus() {
         if (!::scrollStatus.isInitialized) return
-        val firstVisibleBeat = ((timeline.scrollX - scoreView.beatLeft(0)) / scoreView.beatWidth).coerceAtLeast(0)
+        val firstVisibleBeat = ((timeline.scrollX - scoreView.gameLeadPixels - scoreView.beatLeft(0)) / scoreView.beatWidth).coerceAtLeast(0)
         val lastMeasure = model.size / 16
         val currentMeasure = (firstVisibleBeat / 16 + 1).coerceIn(1, lastMeasure)
         // Avoid repeated text localization, layout and invalidation on every scroll pixel.
@@ -696,8 +1799,8 @@ class PianoRollEditor(
             displayedScrollMeasureCount = lastMeasure
         }
         val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
-        val canScrollLeft = timeline.scrollX > 0
-        val canScrollRight = timeline.scrollX < limit
+        val canScrollLeft = gameCapture == null && timeline.scrollX > 0
+        val canScrollRight = gameCapture == null && timeline.scrollX < limit
         if (::scrollLeftButton.isInitialized && scrollLeftButton.isEnabled != canScrollLeft)
             scrollLeftButton.isEnabled = canScrollLeft
         if (::scrollRightButton.isInitialized && scrollRightButton.isEnabled != canScrollRight)
@@ -706,6 +1809,7 @@ class PianoRollEditor(
 
     /** Move the visible score by one 4/4 measure without changing the selected beat. */
     private fun scrollByMeasure(direction: Int) {
+        if (gameCapture != null) return
         val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
         val step = scoreView.beatWidth * 16
         val position = (timeline.scrollX + direction * step).coerceIn(0, limit)
@@ -715,6 +1819,11 @@ class PianoRollEditor(
 
     private fun refreshScore() {
         scoreView.refresh()
+        if (::gameBgmTrack.isInitialized) {
+            gameBgm?.let { setBgmOffset(it.offsetMs) }
+            updateBgmLead()
+            gameBgmTrack.invalidate()
+        }
         syncSelection()
         updateScrollbar()
         moveToSelection()
@@ -733,7 +1842,7 @@ class PianoRollEditor(
 
     private fun moveToSelection() {
         timeline.post {
-            if (playbackRunning) return@post
+            if (playbackRunning || gameMode) return@post
             val left = scoreView.beatLeft(aligned(selected))
             val right = left + scoreView.beatWidth * gridSlots
             val start = timeline.scrollX
@@ -748,8 +1857,7 @@ class PianoRollEditor(
     private fun chooseBeat(step: Int) {
         stopPlayback()
         selected = aligned(step)
-        val n = model.noteAt(selected)
-        if (n.frequency != null) editOctave = n.label.last().digitToInt().coerceIn(1, 6)
+        // Moving the cursor must not change the register for future input.
         syncSelection()
     }
 
@@ -765,10 +1873,13 @@ class PianoRollEditor(
      */
     private fun setSelectedRest() {
         stopPlayback()
-        if ((selected until selected + gridSlots).all { model.noteAt(it).frequency == null }) return
-        model.setRest(selected, gridSlots)
+        if ((selected until selected + gridSlots).any { model.noteAt(it).frequency != null }) {
+            model.setRest(selected, gridSlots)
+        }
         preview.silence()
-        syncSelection()
+        // A rest is an input unit even when the cell was already empty.
+        if (autoAdvanceNotes) advanceToNextBeat(manual = false)
+        else syncSelection()
     }
 
     private fun choosePitch(pitch: String) {
@@ -777,7 +1888,6 @@ class PianoRollEditor(
         model.setPitch(selected, pitchNames.indexOf(pitch), editOctave, gridSlots)
         previewIfChanged(old, model.noteAt(selected))
         // Keep the chosen octave even when the next beat already has a note.
-        // A manual selection (chooseBeat) may synchronize it to that note.
         if (autoAdvanceNotes) advanceToNextBeat(manual = false)
         else syncSelection()
     }
@@ -797,11 +1907,8 @@ class PianoRollEditor(
             return
         }
         val next = (selected + gridSlots).coerceAtMost(model.size - gridSlots)
-        if (manual) chooseBeat(next)
-        else {
-            selected = next
-            syncSelection()
-        }
+        selected = next
+        syncSelection()
         moveToSelection()
     }
 
@@ -822,6 +1929,106 @@ class PianoRollEditor(
         syncSelection()
     }
 
+    private fun updateGridButtons() {
+        gridButtons.forEachIndexed { i, b ->
+            val active = gridSlots == (4 shr i)
+            b.setTextColor(if (active) blue else ink)
+            b.setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+        }
+    }
+
+    /** System Back only: stay in the same editor dialog and preserve the draft. */
+    private fun returnToEditingFromSystemBack() {
+        if (closed || !gameMode || returnToEditingAfterGameStop) return
+        if (gameCapture != null) {
+            // AudioRecord/BGM release is asynchronous. Do not expose the editor
+            // recording controls until the existing onDone callback releases capture.
+            returnToEditingAfterGameStop = true
+            stopGamePlay()
+        } else {
+            toggleGameMode()
+        }
+    }
+
+    private fun updateGameSystemBack() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            if (gameMode && !closed) {
+                if (gameSystemBackCallback == null) {
+                    val callback = OnBackInvokedCallback { returnToEditingFromSystemBack() }
+                    dialog.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                        OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback)
+                    gameSystemBackCallback = callback
+                }
+            } else {
+                gameSystemBackCallback?.let {
+                    dialog.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+                }
+                gameSystemBackCallback = null
+            }
+        }
+    }
+
+    /** Switch panels without rebuilding the score, changing its notes or losing the draft. */
+    private fun toggleGameMode() {
+        if (closed || countInActive || recorder != null || gameCapture != null) return
+        // Flush the selected song in either direction, including edits made in
+        // the staff panel, even when Play was never pressed.
+        if (!saveCurrentGameBgm()) return
+        gameStartToken++
+        if (gameMode) {
+            editingBaselineNotes = model.notes()
+            editingBaselineBpm = editorBpm
+            gameTrace.clear()
+            gameRestTrace.clear()
+            clearGameResult()
+        }
+        stopPlayback()
+        preview.silence()
+        if (!gameMode) {
+            editingScrollY = editorScrolling.scrollY
+            if (staffGameEditedSinceEntry(editingBaselineNotes, editingBaselineBpm,
+                    model.notes(), editorBpm)) {
+                remember(snapshot())
+            }
+        }
+        gameMode = !gameMode
+        updateGameSystemBack()
+        gameBgmRequest++
+        gameBgmDialog?.dismiss(); gameBgmDialog = null
+        updateBgmUi()
+        editingControls.visibility = if (gameMode) View.GONE else View.VISIBLE
+        gameControls.visibility = if (gameMode) View.VISIBLE else View.GONE
+        gamePlayRow.visibility = if (gameMode) View.VISIBLE else View.GONE
+        gameResultLabel.visibility = if (gameMode) View.VISIBLE else View.GONE
+        // Keep Back available, but remove editing actions while playing the score as a game.
+        val editVisibility = if (gameMode) View.GONE else View.VISIBLE
+        undoButton.visibility = editVisibility
+        checkpointButton.visibility = editVisibility
+        applyButton.visibility = editVisibility
+        backButton.text = if (gameMode) activity.getString(R.string.staff_back_to_main) else "戻る"
+        // Single-line TextView enables horizontal scrolling by default, which can
+        // bypass width-based auto-sizing. Disable it for the longer game label.
+        backButton.setHorizontallyScrolling(!gameMode)
+        backButton.layoutParams = (backButton.layoutParams as LinearLayout.LayoutParams).apply {
+            width = dp(if (gameMode) 124 else 52)
+        }
+        gameModeButton.text = activity.getString(
+            if (gameMode) R.string.staff_mode_edit else R.string.staff_mode_game)
+        // This button navigates to the other panel; it is not a grid selection.
+        gameModeButton.setTypeface(null, Typeface.NORMAL)
+        updateGridButtons()
+        // Switching grids can change the score width; request a fresh layout.
+        refreshScore()
+        scoreViewport.invalidate()
+        // The editor selection and the judgment bar are independent.
+        val mode = gameMode
+        editorScrolling.post {
+            if (!closed && gameMode == mode) {
+                editorScrolling.scrollTo(0, if (mode) 0 else editingScrollY)
+            }
+        }
+    }
+
     fun isShowing(): Boolean = ::dialog.isInitialized && dialog.isShowing
 
     // The same views and editor model survive rotation. Only layout parameters
@@ -834,11 +2041,15 @@ class PianoRollEditor(
             height = if (landscape) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
             weight = if (landscape) 1f else 0f
         }
-        timeline.layoutParams = (timeline.layoutParams as LinearLayout.LayoutParams).apply {
+        scoreViewport.layoutParams = (scoreViewport.layoutParams as LinearLayout.LayoutParams).apply {
             height = if (landscape) 0 else ViewGroup.LayoutParams.WRAP_CONTENT
             weight = if (landscape) 1f else 0f
         }
+        timeline.layoutParams = (timeline.layoutParams as FrameLayout.LayoutParams).apply {
+            height = if (landscape) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT
+        }
         scoreView.setFitHeight(landscape)
+        scoreViewport.invalidate()
         // Refresh after the resized window has been laid out, not against its old width.
         timeline.post {
             if (closed) return@post
@@ -855,11 +2066,21 @@ class PianoRollEditor(
             setPadding(dp(9), 0, dp(9), dp(2))
             setBackgroundColor(colors.surface)
         }
-        val root = LinearLayout(activity).apply {
+        val controlsRoot = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(9), dp(6), dp(9), dp(13))
             setBackgroundColor(colors.surface)
         }
+        // BPM is shared; the two lower control panels are mutually exclusive.
+        editingControls = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        gameControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        val root = editingControls
+        gamePlayButton = button("▶Play") { toggleGamePlay() }
+        gamePlayRow = row(gamePlayButton, height = 48).apply { visibility = View.GONE }
+        append(controlsRoot, gamePlayRow, 6)
         val tempoRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -869,24 +2090,121 @@ class PianoRollEditor(
         tempoLabel = label("", 15f, blue).apply {
             gravity = Gravity.CENTER
             setTypeface(typeface, Typeface.BOLD)
-            setOnClickListener { if (recorder == null && !countInActive) askExactTempo() }
+            setOnClickListener { if (recorder == null && !countInActive && gameCapture == null) askExactTempo() }
         }
         tempoRow.addView(tempoLabel, LinearLayout.LayoutParams(0, dp(38), 1f))
         val plusTempo = button("+1") { updateTempo(editorBpm + 1) }
+        gameTempoButtons.addAll(listOf(minusTempo, plusTempo))
         tempoRow.addView(plusTempo, LinearLayout.LayoutParams(dp(57), dp(38)))
-        append(root, tempoRow, 6)
+        append(controlsRoot, tempoRow, 6)
         tempoBar = SeekBar(activity).apply {
             max = ScoreParser.MAX_BPM - ScoreParser.MIN_BPM
-            progress = editorBpm - ScoreParser.MIN_BPM
+            progress = editorBpm.roundToInt() - ScoreParser.MIN_BPM
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) updateTempo(progress + ScoreParser.MIN_BPM)
+                    if (fromUser) updateTempo((progress + ScoreParser.MIN_BPM).toDouble())
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) { }
                 override fun onStopTrackingTouch(bar: SeekBar?) { }
             })
         }
-        append(root, tempoBar)
+        // Use the same native wrap-content height as the other setting sliders.
+        // Keep native touch dispatch; no separate touch-coordinate translation.
+        append(controlsRoot, tempoBar)
+        append(controlsRoot, editingControls)
+        append(controlsRoot, gameControls)
+        gameBgmAddButton = button(activity.getString(R.string.staff_bgm_add)) { chooseGameBgm() }
+        gameBgmRemoveButton = button(activity.getString(R.string.staff_bgm_remove)) { removeGameBgm() }
+        append(gameControls, row(gameBgmAddButton, gameBgmRemoveButton, height = 42), 4)
+        gameBgaControls = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        gameBgaLabel = label(activity.getString(R.string.staff_bga_transparency, 50), 14f, ink)
+        append(gameBgaControls, gameBgaLabel, 8)
+        gameBgaBar = SeekBar(activity).apply {
+            max = 20
+            progress = 10
+            contentDescription = activity.getString(R.string.staff_bga_transparency, 50)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val bgm = gameBgm ?: return
+                    if (!fromUser || !bgm.file.isVideo || gameCapture != null) return
+                    gameBgm = bgm.copy(bgaTransparency = progress * 5)
+                    updateBgmUi()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) { }
+                override fun onStopTrackingTouch(bar: SeekBar?) { saveCurrentGameBgm() }
+            })
+        }
+        append(gameBgaControls, gameBgaBar)
+        append(gameBgaControls, label(activity.getString(R.string.staff_bga_note), 12f, muted))
+        append(gameControls, gameBgaControls)
+        for (beats in STAFF_GAME_COUNT_OPTIONS) {
+            val label = if (beats == 0) activity.getString(R.string.staff_game_count_none)
+                else activity.getString(R.string.staff_game_count_option, beats)
+            gameCountButtons.add(button(label) {
+                selectGameCount(beats, userSelection = true)
+            }.apply {
+                val active = beats == gameCountInBeats
+                setTextColor(if (active) blue else ink)
+                setTypeface(null, if (active) Typeface.BOLD else Typeface.NORMAL)
+                isSelected = active
+            })
+        }
+        append(gameControls, row(*gameCountButtons.toTypedArray(), height = 40), 6)
+        gameNoiseThresholdLabel = TextView(activity).apply {
+            textSize = 15f
+            setTextColor(blue)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        updateGameNoiseThresholdLabel()
+        append(gameControls, gameNoiseThresholdLabel, 8)
+        gameNoiseThresholdBar = SeekBar(activity).apply {
+            max = 90
+            progress = (gameNoiseThresholdPercent - 50) / 5
+            contentDescription = activity.getString(R.string.staff_game_noise_threshold_title)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser || gameCapture != null) return
+                    gameNoiseThresholdPercent = 50 + 5 * progress
+                    editorSettings.edit().putInt("game_noise_threshold_percent", gameNoiseThresholdPercent).apply()
+                    updateGameNoiseThresholdLabel()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) { }
+                override fun onStopTrackingTouch(bar: SeekBar?) { }
+            })
+        }
+        append(gameControls, gameNoiseThresholdBar)
+        gameToleranceLabel = TextView(activity).apply {
+            textSize = 15f
+            setTextColor(blue)
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        updateGameToleranceLabel()
+        append(gameControls, gameToleranceLabel, 8)
+        gameToleranceBar = SeekBar(activity).apply {
+            max = 14
+            progress = gameTolerancePercent - 1
+            contentDescription = activity.getString(R.string.staff_game_tolerance_title)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser || gameCapture != null) return
+                    gameTolerancePercent = (progress + 1).coerceIn(1, 15)
+                    editorSettings.edit().putInt("game_pitch_tolerance_percent", gameTolerancePercent).apply()
+                    updateGameToleranceLabel()
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) { }
+                override fun onStopTrackingTouch(bar: SeekBar?) { }
+            })
+        }
+        append(gameControls, gameToleranceBar)
+        gamePitchRangeButton = button(activity.getString(R.string.staff_game_range_title)) {
+            showGamePitchRangeTable()
+        }
+        append(gameControls, row(gamePitchRangeButton, height = 40), 6)
         updateTempo(editorBpm)
         timeline = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = true
@@ -896,33 +2214,84 @@ class PianoRollEditor(
             selectedBeat = { selected },
             playbackPosition = { if (playbackRunning) playbackSlot else null },
             gridSlots = { gridSlots },
+            editingEnabled = { !gameMode },
+            gamePitchTrace = { if (gameMode) gameTrace else emptyList() },
+            gameRestTrace = { if (gameMode) gameRestTrace else emptyList() },
             onBeat = { chooseBeat(it) },
-            onStaffNote = { beat, natural, octave -> placePitch(beat, natural, octave) },
-            onHorizontalPan = { pixels -> timeline.scrollBy(pixels, 0) })
+            onStaffNote = { beat, natural, octave ->
+                if (!gameMode) placePitch(beat, natural, octave)
+            },
+            onHorizontalPan = { pixels -> if (!gameMode) timeline.scrollBy(pixels, 0) })
         timeline.addView(scoreView, android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        append(pinnedScore, timeline, 0)
+        gameBgaView = StaffGameBgaView(activity, colors.staffBackground)
+        scoreViewport = GameScoreViewport(activity).apply {
+            addView(gameBgaView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(timeline, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        append(pinnedScore, scoreViewport, 0)
+        gameBgmTrack = GameBgmTrackView(activity).apply {
+            visibility = View.GONE
+            contentDescription = activity.getString(R.string.staff_bgm_track_description)
+        }
+        pinnedScore.addView(gameBgmTrack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        updateBgmUi()
         val divisions = listOf("四分音符" to 4, "八分音符" to 2, "十六分音符" to 1)
         fun changeGrid(slots: Int) {
-            if (countInActive || recorder != null || gridSlots == slots) return
+            if (countInActive || recorder != null || gameCapture != null || gridSlots == slots) return
             stopPlayback()
-            gridSlots = slots
-            selected = aligned(selected)
-            gridButtons.forEachIndexed { i, b ->
-                b.setTextColor(if (divisions[i].second == slots) blue else ink)
-                b.setTypeface(null, if (divisions[i].second == slots) Typeface.BOLD else Typeface.NORMAL)
+            if (gameMode) {
+                gameGridSlots = slots
+                editorSettings.edit().putInt("game_grid_slots", slots).apply()
+            } else {
+                editingGridSlots = slots
+                selected = aligned(selected)
             }
+            updateGridButtons()
             refreshScore()
+            if (gameMode) scoreViewport.invalidate()
+        }
+        // All four controls share the same geometry and text layout. Only
+        // the mode button's tint and text color differ from the grid buttons.
+        fun configureGridRowButton(b: Button) = b.apply {
+            minWidth = 0; minimumWidth = 0
+            minHeight = 0; minimumHeight = 0
+            setPadding(0, 0, 0, 0)
+            gravity = Gravity.CENTER
+            textSize = 12f
+            setSingleLine(true)
+            setHorizontallyScrolling(false)
+            setAutoSizeTextTypeUniformWithConfiguration(
+                9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP
+            )
         }
         divisions.forEach { (caption, slots) ->
-            gridButtons.add(button(caption) { changeGrid(slots) }.apply {
-                minWidth = 0; minimumWidth = 0; setPadding(0, 0, 0, 0)
-                textSize = 12f
+            gridButtons.add(configureGridRowButton(button(caption) { changeGrid(slots) }).apply {
                 setTextColor(if (slots == gridSlots) blue else ink)
                 setTypeface(null, if (slots == gridSlots) Typeface.BOLD else Typeface.NORMAL)
             })
         }
-        append(pinnedScore, row(*gridButtons.toTypedArray(), height = 36), 0)
+        gameModeButton = configureGridRowButton(
+            button(activity.getString(R.string.staff_mode_game)) { toggleGameMode() }
+        ).apply {
+            setTypeface(null, Typeface.NORMAL)
+            val dark = UiTheme.isDark(activity)
+            val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+            backgroundTintList = ColorStateList(states, intArrayOf(
+                Color.parseColor(if (dark) "#4E405F" else "#C5B7DA"),
+                Color.parseColor(if (dark) "#8052C4" else "#7043B5")
+            ))
+            setTextColor(ColorStateList(states, intArrayOf(
+                Color.parseColor(if (dark) "#C8BDD8" else "#46375D"), Color.WHITE
+            )))
+        }
+        append(pinnedScore, row(*(gridButtons + gameModeButton).toTypedArray(), height = 36).apply {
+            // Baseline alignment can move equal-height buttons when text metrics differ.
+            isBaselineAligned = false
+            gravity = Gravity.CENTER_VERTICAL
+        }, 0)
         val scrollPanel = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(1), dp(8), dp(2))
@@ -941,7 +2310,7 @@ class PianoRollEditor(
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(colors.track)
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) timeline.scrollTo(progress, 0)
+                    if (fromUser && gameCapture == null) timeline.scrollTo(progress, 0)
                 }
                 override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
@@ -984,6 +2353,7 @@ class PianoRollEditor(
             val progress = timeline.scrollX.coerceIn(0, available)
             if (scoreScrollbar.progress != progress) scoreScrollbar.progress = progress
             updateScrollStatus()
+            if (gameMode) { scoreViewport.invalidate(); gameBgmTrack.invalidate() }
         }
         timeline.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft) {
@@ -991,6 +2361,7 @@ class PianoRollEditor(
                 if (playbackRunning) followPlayback()
                 else if (timeline.scrollX > limit) timeline.scrollTo(limit, 0)
                 updateScrollbar()
+                if (gameMode) gameBgmTrack.invalidate()
             }
         }
         append(root, label("鼻歌・口笛から楽譜を作成（録音した範囲だけ上書き）", 13f, muted), 9)
@@ -1007,7 +2378,7 @@ class PianoRollEditor(
             contentDescription = UiLanguage.text(activity, "録音開始までの残りカウント")
         }
         append(root, countdownDisplay, 3)
-        recordingStatus = label("音付き8カウント → マイク録音 → 選択した音符単位で音符化。", 12f, muted)
+        recordingStatus = label("8カウント後に入力音声の音符化が開始されます。", 12f, muted)
         append(root, recordingStatus, 3)
         playFromStartButton = button("▶最初から再生") { togglePlayback(fromStart = true) }
         playFromCurrentButton = button("▶選択位置から再生") { togglePlayback(fromStart = false) }
@@ -1038,7 +2409,7 @@ class PianoRollEditor(
                 }
             }, height = 62
         ), 4)
-        append(root, label("※ 4/4を維持：挿入時は末尾の休符を利用し、足りなければ1小節追加。削除後の末尾は休符になります。", 11f, muted), 3)
+        append(root, label("※ 4/4を維持：挿入時は末尾の休符を利用し、足りなければ1小節追加。", 11f, muted), 3)
         append(root, row(
             button("末尾に小節追加") {
                 editWithUndo {
@@ -1133,7 +2504,6 @@ class PianoRollEditor(
                 }
             }, height = 62
         ), 4)
-        append(root, label("※ C1～B6の範囲を超える音符がある場合、全体の移動を取り消します。", 11f, muted), 3)
 
         append(root, row(
             button("◀ 前の位置") { chooseBeat((aligned(selected) - gridSlots).coerceAtLeast(0)); moveToSelection() },
@@ -1196,7 +2566,7 @@ class PianoRollEditor(
         editorScrolling = ScrollView(activity).apply {
             isFillViewport = false
             isVerticalScrollBarEnabled = true
-            addView(root)
+            addView(controlsRoot)
         }
         val surfaceColor = colors.surface
         val surface = ExpandedSliderTouchSurface(activity).apply {
@@ -1212,7 +2582,7 @@ class PianoRollEditor(
         }
         val toolbar = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
             setPadding(dp(5), dp(4), dp(5), dp(4))
             setBackgroundColor(colors.toolbar)
         }
@@ -1254,6 +2624,21 @@ class PianoRollEditor(
                 9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP
             )
         }
+        gameResultLabel = TextView(activity).apply {
+            text = ""
+            textSize = 32f
+            setTextColor(ink)
+            gravity = Gravity.CENTER
+            setTypeface(null, Typeface.BOLD)
+            setSingleLine(true)
+            maxLines = 1
+            setHorizontallyScrolling(false)
+            setAutoSizeTextTypeUniformWithConfiguration(
+                10, 32, 1, android.util.TypedValue.COMPLEX_UNIT_SP
+            )
+            visibility = View.GONE
+        }
+        toolbar.addView(gameResultLabel, LinearLayout.LayoutParams(0, dp(44), 1f))
         toolbar.addView(backButton, LinearLayout.LayoutParams(dp(52), dp(44)))
         applyButton = button("変更を反映") {
             try {
@@ -1283,18 +2668,33 @@ class PianoRollEditor(
         // Catch horizontal swipes all the way up to the toolbar's lower edge.
         // The staff, navigator and toolbar keep their original measured sizes.
         surface.registerScoreSwipeRegion(pinnedScore, timeline)
-        // These are invisible hit zones; no height/padding/margin/drawable is changed.
+        // Only the score navigator keeps its invisible expanded hit zone.
+        // BPM uses its own native 48dp view; never forward touches from other rows.
         surface.registerSlider(scoreScrollbar, allowAbove = true)
-        surface.registerSlider(tempoBar, allowAbove = false)
 
-        dialog = Dialog(activity, if (UiTheme.isDark(activity))
-            R.style.AppThemeDark else R.style.AppTheme)
+        dialog = object : Dialog(activity, if (UiTheme.isDark(activity))
+            R.style.AppThemeDark else R.style.AppTheme) {
+            @Suppress("DEPRECATION")
+            override fun onBackPressed() {
+                // Legacy Back (Android 12, or a device using key-based Back).
+                // Android 13+ also uses the window's OnBackInvokedDispatcher.
+                if (gameMode) returnToEditingFromSystemBack() else super.onBackPressed()
+            }
+        }
         dialog.setContentView(surface)
         dialog.setOnDismissListener {
+            // Persist edits even on Back / Apply without an intervening Play.
+            saveCurrentGameBgm()
             closed = true
+            returnToEditingAfterGameStop = false
+            updateGameSystemBack()
+            gameBgmRequest++
+            gameBgmDialog?.dismiss(); gameBgmDialog = null
+            clearGameResult()
             stopRecording()
             stopPlayback()
-            // "戻る" (or Android system Back) leaves the main screen untouched.
+            // Closing the dialog (toolbar Back or system Back in editing mode)
+            // leaves the main screen untouched.
             // Keep an exact draft in the undo stack only if the note/rest text
             // actually changed. No duplicate entry for a read-only visit or BPM-only edit.
             if (!appliedToMain && ScoreParser.serialize(model.notes()) != initiallyDisplayedScore) {
@@ -1341,6 +2741,9 @@ private class StaffScoreView(
     private val selectedBeat: () -> Int,
     private val playbackPosition: () -> Double?,
     private val gridSlots: () -> Int,
+    private val editingEnabled: () -> Boolean,
+    private val gamePitchTrace: () -> List<StaffGamePitchSpan>,
+    private val gameRestTrace: () -> List<StaffGameRestSpan>,
     private val onBeat: (Int) -> Unit,
     private val onStaffNote: (Int, Int, Int) -> Unit,
     private val onHorizontalPan: (Int) -> Unit
@@ -1411,7 +2814,21 @@ private class StaffScoreView(
 
     fun beatLeft(beat: Int): Int = (labelWidth + beat * beatWidth).toInt()
     fun playheadX(slot: Double): Int = (beatLeft(0) + slot * beatWidth).roundToInt()
-    fun scoreRight(): Int = beatLeft(model.size) + d(17f).toInt()
+    fun judgmentBarTop(): Float = (numberBaseline + d(5f)) * verticalScale
+    fun judgmentBarBottom(): Float = (scoreHeight - d(10f)) * verticalScale
+    fun gamePitchViewportY(hz: Double): Float = staffGamePitchY(hz, ::midiY) * verticalScale
+    // Only the idle/review scrollable score has BGM lead-in space. The
+    // playback path draws the original coordinates against the capture clock.
+    var gameLeadPixels: Int = 0
+        private set
+    fun updateGameLeadPixels(pixels: Int): Boolean {
+        val next = pixels.coerceAtLeast(0)
+        if (gameLeadPixels == next) return false
+        gameLeadPixels = next
+        refresh()
+        return true
+    }
+    fun scoreRight(): Int = gameLeadPixels + beatLeft(model.size) + d(17f).toInt()
     fun refresh() { requestLayout(); invalidate() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -1436,8 +2853,24 @@ private class StaffScoreView(
     }
     private fun rect(c: Canvas, left: Float, top: Float, right: Float, bottom: Float, color: Int) {
         paint.style = Paint.Style.FILL
+        paint.shader = null
         paint.color = color
         c.drawRect(left, top, right, bottom, paint)
+    }
+
+    private fun gradientRect(
+        c: Canvas,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        topColor: Int,
+        bottomColor: Int
+    ) {
+        paint.style = Paint.Style.FILL
+        paint.shader = LinearGradient(left, top, left, bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
+        c.drawRect(left, top, right, bottom, paint)
+        paint.shader = null
     }
 
     /** Label the first sixteenth slot of each editing column, using the original style. */
@@ -1460,6 +2893,10 @@ private class StaffScoreView(
     private fun noteY(note: ScoreNote): Float? {
         val hz = note.frequency ?: return null
         val midi = (69 + 12 * kotlin.math.log2(hz / 440.0)).roundToInt()
+        return midiY(midi)
+    }
+
+    private fun midiY(midi: Int): Float {
         val octave = midi / 12 - 1
         val name = naturalPositions[Math.floorMod(midi, 12)]
         val bass = octave <= 3
@@ -1494,27 +2931,123 @@ private class StaffScoreView(
         rect(c, left, y - d(4.1f), right, y + d(4.1f), if (black || overflow != 0) red else ink)
     }
 
+    /** Render the same score in viewport coordinates, even outside its normal scroll range. */
+    fun drawGameFrame(canvas: Canvas, translation: Float, transparentBackground: Boolean = false) {
+        val save = canvas.save()
+        if (!transparentBackground) canvas.drawColor(colors.staffBackground)
+        canvas.translate(translation, 0f)
+        drawStaff(canvas, gameFrame = true)
+        canvas.restoreToCount(save)
+    }
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         canvas.drawColor(colors.staffBackground)
+        if (gameLeadPixels == 0) {
+            drawStaff(canvas, gameFrame = false)
+        } else {
+            val save = canvas.save()
+            canvas.translate(gameLeadPixels.toFloat(), 0f)
+            drawStaff(canvas, gameFrame = false)
+            canvas.restoreToCount(save)
+        }
+    }
+
+    // Draw only confirmed silent portions of score rests, behind the staff and grid.
+    // Fade vertically so the fill keeps its current strength at the bottom, but
+    // becomes fully transparent by the top edge.
+    private fun drawGameRestBackground(canvas: Canvas, clip: Rect, top: Float, bottom: Float) {
+        val trace = gameRestTrace()
+        if (trace.isEmpty()) return
+        val origin = beatLeft(0)
+        val firstSlot = (clip.left - origin).toDouble() / beatWidth
+        val lastSlot = (clip.right - origin).toDouble() / beatWidth
+        val topColor = Color.argb(0, 0, 200, 83)
+        val bottomColor = Color.argb(85, 0, 200, 83)
+        for (i in firstVisibleStaffGameRest(trace, firstSlot) until trace.size) {
+            val span = trace[i]
+            if (span.startSlot >= lastSlot) break
+            val left = (origin + maxOf(span.startSlot, firstSlot) * beatWidth).toFloat()
+            val right = (origin + minOf(span.endSlot, lastSlot) * beatWidth).toFloat()
+            if (left < right) gradientRect(canvas, left, top, right, bottom, topColor, bottomColor)
+        }
+    }
+
+    private fun drawGameTrace(canvas: Canvas, clip: Rect) {
+        val trace = gamePitchTrace()
+        if (trace.isEmpty()) return
+        val firstSlot = (clip.left - beatLeft(0)).toDouble() / beatWidth
+        val lastSlot = (clip.right - beatLeft(0)).toDouble() / beatWidth
+        // Binary search because an entire completed play may contain many pitch segments.
+        var lo = 0
+        var hi = trace.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (trace[mid].endSlot <= firstSlot) lo = mid + 1 else hi = mid
+        }
+        for (i in lo until trace.size) {
+            val span = trace[i]
+            if (span.startSlot >= lastSlot) break
+            val left = (beatLeft(0) + span.startSlot * beatWidth).toFloat()
+            val right = (beatLeft(0) + span.endSlot * beatWidth).toFloat()
+            val y = staffGamePitchY(span.hz, ::midiY)
+            val color = if (span.matchesTarget) Color.rgb(0, 200, 83) else Color.rgb(128, 128, 128)
+            // The staff canvas is vertically scaled in landscape. Compensate so
+            // horizontal traces remain seven physical pixels thick in either orientation.
+            val halfHeight = 3.5f / verticalScale
+            rect(canvas, left, y - halfHeight, right, y + halfHeight, color)
+            // Join consecutive voiced estimates without inventing pitch samples.
+            // Never bridge an unvoiced interval. The vertical step has the new
+            // sample's colour; it contributes no horizontal scoring time.
+            if (i > 0) {
+                val previous = trace[i - 1]
+                if (abs(previous.endSlot - span.startSlot) < 1e-8) {
+                    val previousY = staffGamePitchY(previous.hz, ::midiY)
+                    if (previousY != y) rect(canvas, left - 3.5f, minOf(previousY, y),
+                        left + 3.5f, maxOf(previousY, y), color)
+                }
+            }
+        }
+    }
+
+    private fun drawStaff(canvas: Canvas, gameFrame: Boolean) {
         val saveCount = canvas.save()
         canvas.scale(1f, verticalScale)
         val cols = model.size
         val selected = selectedBeat()
         val playhead = playbackPosition()
+        val showEditingCursor = editingEnabled() && playhead == null
         val cursorTop = numberBaseline + d(5f)
         val gridTop = numberBaseline + d(11f)
         // HorizontalScrollView exposes only a small clip of the potentially 16384-slot
         // score. Restrict all per-beat drawing to that clip so editor redraw remains
         // proportional to the viewport rather than the complete song length.
         val clip = canvas.clipBounds
+        if (!editingEnabled()) drawGameRestBackground(canvas, clip, cursorTop, scoreHeight - d(10f))
+        // Extend the same note-width grid backwards from score zero. In the
+        // idle/review view, restrict it to the actual BGM lead-in (excluding
+        // the left label margin). During play, use the signed viewport clip.
+        // Draw only visible lines and leave beat zero to the existing loop.
+        if (gameFrame || gameLeadPixels > 0) {
+            val origin = beatLeft(0)
+            val spacing = beatWidth * gridSlots()
+            val left = if (gameFrame) clip.left else maxOf(clip.left, origin - gameLeadPixels)
+            val right = minOf(clip.right, origin - 1)
+            if (left <= right) {
+                var x = origin - Math.floorDiv(origin - left, spacing) * spacing
+                while (x <= right) {
+                    line(canvas, x.toFloat(), gridTop, x.toFloat(), scoreHeight - d(10f), colors.track, 0.5f)
+                    x += spacing
+                }
+            }
+        }
         val firstVisible = ((clip.left - labelWidth) / beatWidth).toInt().coerceIn(0, cols)
         val lastVisible = (((clip.right - labelWidth) / beatWidth).toInt() + 2)
             .coerceIn(firstVisible, cols)
         for (beat in firstVisible until lastVisible) {
             val left = beatLeft(beat).toFloat()
             val cursor = (selected / gridSlots()) * gridSlots()
-            if (playhead == null && beat in cursor until cursor + gridSlots()) rect(canvas, left, cursorTop,
+            if (showEditingCursor && beat in cursor until cursor + gridSlots()) rect(canvas, left, cursorTop,
                 left + beatWidth, scoreHeight - d(10f), colors.selection)
             if (beat % 16 == 0) text(canvas, "${beat / 16 + 1}", left + d(9f), numberBaseline, 9f, gray)
             if (beat % gridSlots() == 0) {
@@ -1526,8 +3059,9 @@ private class StaffScoreView(
                 line(canvas, barX, bassTop, barX, bottomBass, gray, 1.35f)
             }
         }
-        val staffLeft = max(d(6f), clip.left.toFloat())
-        val staffRight = minOf(beatLeft(model.size).toFloat() + d(8f), clip.right.toFloat())
+        val staffLeft = if (gameFrame) clip.left.toFloat() else max(d(6f), clip.left.toFloat())
+        val staffRight = if (gameFrame) clip.right.toFloat() else
+            minOf(beatLeft(model.size).toFloat() + d(8f), clip.right.toFloat())
         if (staffLeft < staffRight) {
             for (row in 0..4) {
                 line(canvas, staffLeft, trebleTop + row * staffGap, staffRight, trebleTop + row * staffGap, ink, 0.85f)
@@ -1568,10 +3102,11 @@ private class StaffScoreView(
         val selectedColumn = (selected / slots) * slots
         for (beat in firstLabel until minOf(lastVisible, model.size) step slots) {
             drawPitchLabel(canvas, beatLeft(beat).toFloat(), model.noteAt(beat),
-                playhead == null && beat == selectedColumn, slots)
+                showEditingCursor && beat == selectedColumn, slots)
         }
-        // Playback follows the audio clock's actual sixteenth slot, not the
-        // editing grid's aligned selection. Draw over the notes for visibility.
+        drawGameTrace(canvas, clip)
+        // Editing playback follows the audio clock. The game's fixed viewport
+        // bar is drawn separately by GameScoreViewport.
         if (playhead != null && playhead >= 0.0 && playhead < model.size) {
             val x = playheadX(playhead).toFloat() - 1f
             if (x + 3f >= clip.left && x <= clip.right) {
@@ -1597,7 +3132,7 @@ private class StaffScoreView(
 
     /** Translate vertical drag into semitone changes, not diatonic steps. */
     private fun moveNote(y: Float) {
-        if (downBeat !in 0 until model.size || dragStartMidi < 0) return
+        if (!editingEnabled() || downBeat !in 0 until model.size || dragStartMidi < 0) return
         val offset = ((downY - y) / chromaticStep).roundToInt()
         val attemptedMidi = dragStartMidi + offset
         val nextOverflow = when {
@@ -1631,7 +3166,7 @@ private class StaffScoreView(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isEnabled) return false
+        if (!isEnabled || !editingEnabled()) return false
         val y = logicalY(event.y)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -1641,7 +3176,7 @@ private class StaffScoreView(
                 downSlot = if (event.x >= labelWidth) ((event.x - labelWidth) / beatWidth).toInt() else -1
                 downBeat = if (downSlot in 0 until model.size) beatAt(event.x) else -1
                 gestureMode = 0
-                dragStartMidi = if (downBeat in 0 until model.size) {
+                dragStartMidi = if (editingEnabled() && downBeat in 0 until model.size) {
                     startPitchMidi(downSlot, downY)
                 } else -1
                 overflowDirection = 0

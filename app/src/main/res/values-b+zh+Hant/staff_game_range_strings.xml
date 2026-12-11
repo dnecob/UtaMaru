@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_range_title">音準判定範圍表</string>
+    <string name="staff_game_range_pitch">音階</string>
+    <string name="staff_game_range_center">基準 (Hz)</string>
+    <string name="staff_game_range_lower">下限 (Hz)</string>
+    <string name="staff_game_range_upper">上限 (Hz)</string>
+    <string name="staff_game_range_note">各音階目前的容許範圍為大於或等於下限且小於上限的數值。</string>
+    <string name="staff_game_range_close">關閉</string>
+    <string name="staff_game_range_play_note">播放 %1$s 基準音</string>
+    <string name="staff_game_count_none">不倒數</string>
+    <string name="staff_game_range_stop_note">停止 %1$s 基準音</string>
+    <string name="staff_game_range_listening">等待麥克風輸入（未偵測到音高）</string>
+    <string name="staff_game_range_input">輸入音高：%1$s Hz（%2$s）</string>
+    <string name="staff_game_range_playing">播放中：%1$s（%2$s Hz）</string>
+    <string name="staff_game_range_mic_permission">需要麥克風權限</string>
+    <string name="staff_game_range_mic_error">無法啟動麥克風</string>
+    <string name="staff_game_noise_threshold_title">噪音抑制閾值</string>
+    <string name="staff_game_noise_threshold_percent">噪音抑制閾值：%1$d%%</string>
+</resources>

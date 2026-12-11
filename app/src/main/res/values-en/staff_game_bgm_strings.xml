@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="staff_bgm_add">Add BGM/video</string>
+    <string name="staff_bgm_remove">Remove BGM/video</string>
+    <string name="staff_bgm_save">Save game score</string>
+    <string name="staff_bgm_load">Load game score</string>
+    <string name="staff_bgm_permission">Permission to read audio or video files is required.</string>
+    <string name="staff_bgm_scanning">Scanning audio and video files…</string>
+    <string name="staff_bgm_opening">Checking media file…</string>
+    <string name="staff_bgm_no_saved">No audio or video files with saved game scores found.</string>
+    <string name="staff_bgm_no_files">No accessible audio or video files found.</string>
+    <string name="staff_bgm_library_note">Audio files in Download, Music and Movies, and videos on the device</string>
+    <string name="staff_bgm_error">Could not load BGM</string>
+    <string name="staff_bgm_saved">Game score saved</string>
+    <string name="staff_bgm_overwrite">Overwrite the saved game score for %1$s?</string>
+    <string name="staff_bgm_offset_title">BGM start position (s)</string>
+    <string name="staff_bgm_offset_note">Score start is 0 s. Positive values delay BGM; negative values play BGM from its beginning before the score starts.</string>
+    <string name="staff_bgm_track_info">BGM start %1$+.3f s  /  length %2$.3f s</string>
+    <string name="staff_bgm_track_description">BGM track. Drag horizontally to move; tap to enter seconds.</string>
+    <string name="staff_bgm_route_title">Connect headphones or external speakers</string>
+    <string name="staff_bgm_route_message">No headphones or external speakers are connected. BGM from the phone speaker may be picked up by the microphone and affect pitch scoring. We recommend connecting headphones before playing.</string>
+    <string name="staff_bgm_continue">Play anyway</string>
+    <string name="staff_bgm_restore_score_title">Replace current score?</string>
+    <string name="staff_bgm_restore_score_message">Replace the current score with the saved score for %1$s?\nBPM, BGM start position and count-in will be loaded even if you keep the current score.</string>
+    <string name="staff_bgm_restore_score_yes">Replace score</string>
+    <string name="staff_bgm_restore_score_keep">Keep current score</string>
+    <string name="staff_bga_transparency">BGA transparency: %1$d%%</string>
+    <string name="staff_bga_note">0%: fully visible / 100%: hidden (audio only)</string>
+    <string name="staff_bga_audio_fallback">Video could not be displayed. Trying audio-only playback.</string>
+</resources>

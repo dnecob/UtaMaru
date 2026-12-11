@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_capture_error">Microphone input could not be started or continued.</string>
+</resources>

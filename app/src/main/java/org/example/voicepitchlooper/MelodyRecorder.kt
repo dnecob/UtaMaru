@@ -7,6 +7,7 @@ import android.media.MediaRecorder
 import android.os.Process
 import kotlin.math.log2
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * Simple beat-quantized, monophonic pitch capture for humming / whistling.
@@ -14,7 +15,7 @@ import kotlin.math.roundToInt
  * Input sample clock, not UI refreshes, determines each beat boundary.
  */
 class MelodyRecorder(
-    private val bpm: Int,
+    private val bpm: Double,
     private val maxBeats: Int,
     private val slotsPerCapture: Int = 4,
     private val onBeat: (Int, Int?) -> Unit,
@@ -23,8 +24,8 @@ class MelodyRecorder(
     companion object {
         private const val RATE = 48_000
         private const val BLOCK = 960 // 20 ms, matches the main audio engine.
-        // PitchDetector analyses the last ~85 ms; attribute a result to its midpoint.
-        private const val ANALYSIS_HALF_WINDOW = 2048L
+        private const val DOWNSAMPLE = 2
+        private const val DEFAULT_WINDOW = 2048 // at 24 kHz (~85 ms)
     }
 
     @Volatile private var running = false
@@ -34,7 +35,7 @@ class MelodyRecorder(
 
     fun start() {
         check(worker == null) { "録音は既に開始されています" }
-        require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && maxBeats in 1..ScoreParser.MAX_BEATS && slotsPerCapture in listOf(1, 2, 4))
+        require(bpm in ScoreParser.MIN_BPM.toDouble()..ScoreParser.MAX_BPM.toDouble() && maxBeats in 1..ScoreParser.MAX_BEATS && slotsPerCapture in listOf(1, 2, 4))
         running = true
         worker = Thread({ capture() }, "utamaru-melody-capture").apply { start() }
     }
@@ -45,6 +46,7 @@ class MelodyRecorder(
     private fun capture() {
         var microphone: AudioRecord? = null
         var error: String? = null
+        val octaveReview = RecordingOctaveReview()
         try {
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             val minimum = AudioRecord.getMinBufferSize(RATE,
@@ -57,15 +59,19 @@ class MelodyRecorder(
             )
             microphone = record
             check(record.state == AudioRecord.STATE_INITIALIZED) { "マイクを初期化できません" }
-            // Capture is 48 kHz; decimate by two and analyse at 24 kHz.
-            // Keep the 85 ms window and allow the full staff range.
-            val detector = PitchDetector(downsampleFactor = 2, minHz = 30.0,
-                maxHz = 2000.0, analysisRate = 24_000.0)
             val samplesPerBeat = RATE * 60.0 * slotsPerCapture / (bpm * ScoreParser.SLOTS_PER_QUARTER)
+            // Use only the beginning of each grid cell. At the fastest grid
+            // (200 BPM, sixteenths), shrink the window to 75 ms so it never
+            // crosses the next cell. The detector receives an entire fresh
+            // window for each cell; no PCM from the previous cell is used.
+            val windowSize = minOf(DEFAULT_WINDOW, (samplesPerBeat / DOWNSAMPLE).toInt())
+            val windowSamples = windowSize * DOWNSAMPLE
+            val detector = PitchDetector(downsampleFactor = DOWNSAMPLE, minHz = 30.0,
+                maxHz = 2000.0, analysisRate = 24_000.0,
+                minRms = 0.001, yinThreshold = 0.20, yinFallbackThreshold = 0.30,
+                analysisWindowSize = windowSize, octaveCorrection = true)
             var samplesCaptured = 0L
-            var pitchChecks = 0
             var beat = 0
-            val readings = ArrayList<Double>(24)
             val pcm = ShortArray(BLOCK)
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -76,57 +82,58 @@ class MelodyRecorder(
                 if (!running) break
                 check(amount >= 0) { "マイク読み取りエラー: $amount" }
                 if (amount == 0) continue
-                detector.push(pcm, amount)
-                samplesCaptured += amount
-                val windowMidpoint = (samplesCaptured - ANALYSIS_HALF_WINDOW).coerceAtLeast(0L)
-                progressedBeats = (windowMidpoint / samplesPerBeat).coerceIn(0.0, maxBeats.toDouble())
-                val observedBeat = progressedBeats.toInt()
-                while (beat < observedBeat && beat < maxBeats) {
-                    onBeat(beat, MelodyPitchQuantizer.noteFromHzSamples(readings))
-                    readings.clear()
-                    beat++
-                }
-                if (beat >= maxBeats) break
-                pitchChecks++
-                // YIN-like pitch detection is relatively expensive; run every 40 ms for quarters, 20 ms for finer grids.
-                if (slotsPerCapture < 4 || pitchChecks % 2 == 0) {
-                    val progress = (windowMidpoint / samplesPerBeat) - beat
-                    // Ignore unstable note changes at each beat boundary.
-                    if (progress in 0.12..0.90) {
-                        val hz = detector.detect()
-                        if (hz != null) readings.add(hz)
+                var offset = 0
+                while (offset < amount && beat < maxBeats) {
+                    val cellStart = (beat * samplesPerBeat).roundToLong()
+                    val cellEnd = ((beat + 1) * samplesPerBeat).roundToLong()
+                    val windowEnd = cellStart + windowSamples
+                    // Split AudioRecord blocks at exact sample-clock boundaries.
+                    // Ignore the rest of the cell after its one pitch decision.
+                    val segmentEnd = if (samplesCaptured < windowEnd) windowEnd else cellEnd
+                    val take = minOf((amount - offset).toLong(), segmentEnd - samplesCaptured).toInt()
+                    if (samplesCaptured < windowEnd) {
+                        detector.push(pcm, take, offset)
                     }
+                    samplesCaptured += take
+                    offset += take
+                    if (samplesCaptured == windowEnd) {
+                        val hz = detector.detect()
+                        val note = MelodyPitchQuantizer.noteFromHz(hz)
+                        val prior = octaveReview.previousHz
+                        val alternate = if (hz != null && prior != null && note != null)
+                            detector.recordingOctaveAlternative(hz, prior) else null
+                        octaveReview.add(beat, hz, note, MelodyPitchQuantizer.noteFromHz(alternate))
+                        onBeat(beat, note)
+                    }
+                    if (samplesCaptured == cellEnd) beat++
                 }
+                progressedBeats = (samplesCaptured / samplesPerBeat).coerceIn(0.0, maxBeats.toDouble())
             }
-            // Stop can land partway through a beat. Keep that beat only if
-            // at least half of it was recorded, so short accidental taps aren't notes.
-            if (beat < maxBeats && readings.isNotEmpty()) {
-                val fraction = ((samplesCaptured - ANALYSIS_HALF_WINDOW) / samplesPerBeat) - beat
-                if (fraction >= 0.5) onBeat(beat, MelodyPitchQuantizer.noteFromHzSamples(readings))
-            }
+            // A cell is committed once its start window is complete. Stopping
+            // before that leaves the unfinished cell untouched.
         } catch (e: Exception) {
             error = "録音エラー: ${e.message ?: e.javaClass.simpleName}"
         } finally {
             running = false
             try { microphone?.stop() } catch (_: Exception) {}
             microphone?.release()
-            onDone(error)
+            // All provisional cells have been posted. Only revise completed,
+            // bracketed octave mistakes before the final UI callback.
+            try {
+                octaveReview.applyCorrections(onBeat)
+            } finally {
+                onDone(error)
+            }
         }
     }
 }
 
 /** Pure Kotlin so this quantization step can be tested independently of Android. */
 object MelodyPitchQuantizer {
-    /** Returns MIDI note 24..95 (C1..B6), or null for an unvoiced beat. */
-    fun noteFromHzSamples(samples: List<Double>): Int? {
-        val notes = samples.mapNotNull { hz ->
-            if (hz !in 30.0..2000.0 || !hz.isFinite()) null
-            else (69.0 + 12.0 * log2(hz / 440.0)).takeIf { it >= 23.5 && it < 95.5 }
-        }.sorted()
-        if (notes.size < 2) return null
-        val size = notes.size
-        val median = if (size % 2 == 1) notes[size / 2]
-                     else (notes[size / 2 - 1] + notes[size / 2]) / 2.0
-        return median.roundToInt().coerceIn(24, 95)
+    /** Returns MIDI note 24..95 (C1..B6), or null for an unvoiced cell. */
+    fun noteFromHz(hz: Double?): Int? {
+        if (hz == null || !hz.isFinite() || hz !in 30.0..2000.0) return null
+        val note = 69.0 + 12.0 * log2(hz / 440.0)
+        return if (note >= 23.5 && note < 95.5) note.roundToInt() else null
     }
 }

@@ -57,7 +57,36 @@ class MidiScore private constructor(
     private data class Tempo(val tick: Long, val micros: Int, val ordinal: Int)
     private data class StampedNote(val pitch: Int, val start: Long, val end: Long, val velocity: Int)
     private data class Event(val tick: Long, val index: Int, val on: Boolean)
-    private data class Interval(val id: Int, val pitch: Int, var start: Long, var end: Long)
+    private data class Interval(
+        var id: Int, val pitch: Int, val start: Long, var end: Long,
+        var writtenEnd: Long, var velocity: Int, var partGain: Double
+    )
+
+    /** One synthesis voice per pitch across selected parts. Merge strictly overlapping
+     * intervals in original ticks, including overlaps created by HOLD_LAST. Adjacent
+     * notes remain separate so repeated attacks are preserved. A connected overlap
+     * group uses the maximum velocity and boost independently for its whole duration.
+     * The original note list (including all previews) is never modified. */
+    private fun mergeOverlappingPitches(intervals: List<Interval>): List<Interval> {
+        val lastByPitch = HashMap<Int, Interval>()
+        val merged = ArrayList<Interval>(intervals.size)
+        for (note in intervals.sortedWith(compareBy<Interval> { it.start }.thenBy { it.id })) {
+            val last = lastByPitch[note.pitch]
+            if (last != null && note.start < last.end) {
+                last.end = maxOf(last.end, note.end)
+                last.writtenEnd = maxOf(last.writtenEnd, note.writtenEnd)
+                last.velocity = maxOf(last.velocity, note.velocity)
+                last.partGain = maxOf(last.partGain, note.partGain)
+                last.id = minOf(last.id, note.id)
+            } else {
+                val group = note.copy()
+                lastByPitch[note.pitch] = group
+                merged.add(group)
+            }
+        }
+        // Preserve the old note/edge ordering for non-overlapping material.
+        return merged.sortedBy { it.id }
+    }
 
     /** Build a completed timeline with automatically sized polyphony, including rest handling and optional time-range clipping, exactly once. */
     fun prepare(selected: Set<Int>, restMode: RestPlaybackMode = RestPlaybackMode.HOLD_LAST,
@@ -141,11 +170,13 @@ class MidiScore private constructor(
         val intervals = ArrayList<Interval>(chosen.size)
         chosen.forEachIndexed { i, n ->
             if (n.end > n.start) intervals.add(Interval(i, n.pitch, n.start,
-                if (restMode == RestPlaybackMode.HOLD_LAST) extendedEnd[i] else n.end))
+                if (restMode == RestPlaybackMode.HOLD_LAST) extendedEnd[i] else n.end,
+                n.end, n.velocity, if (n.partId in boostedParts) boostGain else 1.0))
         }
+        val merged = mergeOverlappingPitches(intervals)
 
         // Global tempo map, including non-selected tracks, resolved off the audio thread.
-        val ticks = (intervals.flatMap { listOf(it.start, it.end, chosen[it.id].end) } + lastTick).distinct().sorted()
+        val ticks = (merged.flatMap { listOf(it.start, it.end, it.writtenEnd) } + lastTick).distinct().sorted()
         val timeAtTick = HashMap<Long, Long>(ticks.size)
         val changes = tempoChanges.sortedWith(compareBy<Tempo> { it.tick }.thenBy { it.ordinal })
         var changeIndex = 0
@@ -165,7 +196,7 @@ class MidiScore private constructor(
         }
         // Transpose the precompiled playback notes only; MIDI timing, parts and
         // exact-tick HOLD_LAST groups remain unchanged. No per-frame shift work.
-        val mapped = intervals.mapIndexedNotNull { index, it ->
+        val mapped = merged.mapIndexedNotNull { index, it ->
             val begin = timeAtTick.getValue(it.start)
             val end = timeAtTick.getValue(it.end)
             if (end <= begin) null else {
@@ -173,11 +204,10 @@ class MidiScore private constructor(
                 require(pitch in 0..127) {
                     "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください"
                 }
-                val gain = if (chosen[it.id].partId in boostedParts) boostGain else 1.0
-                // Cap against the written note, not the HOLD_LAST extension.
-                val writtenLength = timeAtTick.getValue(chosen[it.id].end) - begin
-                val attack = velocityAttackSamples(chosen[it.id].velocity, writtenLength)
-                MidiPlaybackNote(index, pitch, begin, end, gain, attack)
+                // Cap against the merged written duration, not the HOLD_LAST extension.
+                val writtenLength = timeAtTick.getValue(it.writtenEnd) - begin
+                val attack = velocityAttackSamples(it.velocity, writtenLength)
+                MidiPlaybackNote(index, pitch, begin, end, it.partGain, attack)
             }
         }
         require(mapped.isNotEmpty()) { "長さのあるMIDI音符がありません" }

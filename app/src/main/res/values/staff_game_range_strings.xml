@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_range_title">音程判定範囲表</string>
+    <string name="staff_game_range_pitch">音階</string>
+    <string name="staff_game_range_center">基準 (Hz)</string>
+    <string name="staff_game_range_lower">下限 (Hz)</string>
+    <string name="staff_game_range_upper">上限 (Hz)</string>
+    <string name="staff_game_range_note">下限以上・上限未満の値が現在の各音階の許容範囲になります。</string>
+    <string name="staff_game_range_close">閉じる</string>
+    <string name="staff_game_range_play_note">%1$sの基準音を再生</string>
+    <string name="staff_game_count_none">カウントなし</string>
+    <string name="staff_game_range_stop_note">%1$sの基準音を停止</string>
+    <string name="staff_game_range_listening">マイク入力待ち（音程未検出）</string>
+    <string name="staff_game_range_input">入力音程：%1$s Hz（%2$s）</string>
+    <string name="staff_game_range_playing">再生中：%1$s（%2$s Hz）</string>
+    <string name="staff_game_range_mic_permission">マイクの許可が必要です</string>
+    <string name="staff_game_range_mic_error">マイクを開始できません</string>
+    <string name="staff_game_noise_threshold_title">ノイズ抑制閾値</string>
+    <string name="staff_game_noise_threshold_percent">ノイズ抑制閾値：%1$d%%</string>
+</resources>

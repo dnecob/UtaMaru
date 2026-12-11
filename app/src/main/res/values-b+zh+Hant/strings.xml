@@ -3,7 +3,7 @@
     <string name="app_name">唄まる -UtaMaru-</string>
     <string name="ui_001">Android 12+｜電腦麥克風 · 測試版 0.8.7.21</string>
     <string name="ui_002">編輯樂譜</string>
-    <string name="ui_003">範例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4（每音＝十六分音符、空格＝十六分休止符、#＝升半音、數字＝八度）</string>
+    <string name="ui_003">範例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4@80.1（每音＝十六分音符、空格＝十六分休止符、#＝升半音、數字＝八度、末尾@之後＝BPM）</string>
     <string name="ui_004">♫ 使用五線譜編輯</string>
     <string name="ui_005">上下拖曳以半音移動，試聽1秒。初始1小節，可再新增。</string>
     <string name="ui_006">樂譜預設</string>
@@ -27,7 +27,7 @@
     <string name="ui_026">上一音高也可從循環結尾延續。</string>
     <string name="ui_027">輸出增益</string>
     <string name="ui_028">調整輸出增益</string>
-    <string name="ui_029">同時適用於手機播放與傳送至電腦。0 dB為原始音量，可於播放中調整。增益過高可能產生雜訊及回授，峰值限制可避免破音。</string>
+    <string name="ui_029">可於播放中調整。除耳機輸出外，增益過高可能產生雜訊及回授。</string>
     <string name="ui_030">以測試音播放樂譜</string>
     <string name="ui_031">手機播放（喇叭／耳機）</string>
     <string name="ui_032">將麥克風音高轉換後播放</string>
@@ -99,20 +99,20 @@
     <string name="ui_099">正在準備麥克風…</string>
     <string name="ui_100">從開頭錄音</string>
     <string name="ui_101">從選取位置錄音</string>
-    <string name="ui_102">依BPM播放8拍倒數後，按選取的音符單位覆寫。未錄製部分保持不變，可復原錄音。</string>
+    <string name="ui_102">8拍倒數後開始將輸入音訊轉換為音符。按選取的音符單位覆寫。未錄製部分保持不變，可復原錄音。</string>
     <string name="ui_103">開始錄音</string>
     <string name="ui_104">已取消錄音</string>
     <string name="ui_105">左右移動樂譜</string>
     <string name="ui_106">哼唱／吹口哨產生樂譜（僅覆寫錄製範圍）</string>
     <string name="ui_107">錄音開始前剩餘拍數</string>
-    <string name="ui_108">8拍倒數聲 → 麥克風錄音 → 依選取的音符單位轉換。</string>
+    <string name="ui_108">8拍倒數後開始將輸入音訊轉換為音符。</string>
     <string name="ui_109">▶ 從開頭播放</string>
     <string name="ui_110">插入／刪除拍子（移動後續音符）</string>
     <string name="ui_111">插入休止符\n（後續音符後移一格）</string>
     <string name="ui_112">已插入休止符並於結尾增加1小節</string>
     <string name="ui_113">已插入休止符</string>
     <string name="ui_114">刪除選取格\n（後續音符前移）</string>
-    <string name="ui_115">維持4/4：插入時優先使用結尾休止符，不足則增加1小節；刪除後以休止符補足結尾。</string>
+    <string name="ui_115">維持4/4：插入時優先使用結尾休止符，不足則增加1小節。</string>
     <string name="ui_116">新增／刪除小節（每小節4拍）</string>
     <string name="ui_117">在結尾新增1小節</string>
     <string name="ui_118">在結尾新增4小節</string>
@@ -185,8 +185,8 @@
     <string name="ui_186">顯示語言</string>
     <string name="ui_187">自動（依手機語言）</string>
     <string name="ui_188">請先停止播放再切換語言</string>
-    <string name="ui_dynamic_001">樂譜：{0} BPM（請在五線譜編輯器中更改）</string>
-    <string name="ui_dynamic_002">目前：+{0} dB（最多約{1}倍）</string>
+    <string name="ui_dynamic_001">樂譜：{0} BPM（在末尾加入@或在五線譜編輯器中更改）</string>
+    <string name="ui_dynamic_002">目前：+{0} dB</string>
     <string name="ui_dynamic_004">休止符：{0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
     <string name="ui_dynamic_006">目前載入：第{0}組 {1}；請點選儲存以保留變更</string>
@@ -286,7 +286,7 @@
     <string name="cpu_affinity_auto">自動（系統預設）</string>
 
     <string name="cpu_affinity_big">高效能核心優先</string>
-    <string name="cpu_affinity_desc">僅指定音高轉換執行緒。停止時可切換；無法指定時由系統自動安排。</string>
+    <string name="cpu_affinity_desc">開啟時僅音高轉換執行緒優先使用高效能核心。關閉或無法指定時由系統自動安排。停止時可切換。</string>
     <string name="ui_020">音高轉換倍率範圍</string>
     <string name="ui_dynamic_003">目前範圍：{0}～{1}倍</string>
     <string name="pitch_range_content_desc">變調倍率範圍。左側滑塊設定低音下限，右側滑塊設定高音上限</string>
@@ -322,6 +322,8 @@
     <string name="midi_loop_invalid">請在播放時間範圍內設定 A 和 B。</string>
     <string name="midi_velocity_fade_in">依力度調整淡入時間</string>
     <string name="midi_velocity_fade_in_hint">音符力度越高，起音越快；力度越低，起音越慢。不影響音量。</string>
+    <string name="midi_chord_presence_amount">和弦高頻補償：+%1$d dB</string>
+    <string name="midi_chord_presence_hint">提升和弦的高頻可增加清晰度，但也可能使高頻雜訊更加明顯。0 dB 為停用，不影響單音。</string>
     <string name="midi_part_boost_amount">指定增強聲部的增益</string>
     <string name="short_gap_legato_title">發音間隙填補（僅限音質改善引擎）</string>
     <string name="short_gap_legato_desc">單音建議關閉，和弦建議開啟。\n延長發音末尾的母音，填補因準備下一個發音等原因而容易中斷的短暫間隙。</string>
@@ -405,4 +407,5 @@
     <string name="monitor_overrun_max">超過 20 ms（最高紀錄）：{0} 次／5 秒，最長連續 {1} 次</string>
     <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d 音）</string>
     <string name="midi_part_preview_desc">試聽／停止 %1$s</string>
+    <string name="score_tempo_suffix_invalid">請在末尾的@之後輸入10～200的BPM（例如：@80.1）。</string>
 </resources>

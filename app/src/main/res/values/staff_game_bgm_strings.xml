@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="staff_bgm_add">BGM・動画追加</string>
+    <string name="staff_bgm_remove">BGM・動画解除</string>
+    <string name="staff_bgm_save">音ゲー譜面保存</string>
+    <string name="staff_bgm_load">音ゲー譜面呼び出し</string>
+    <string name="staff_bgm_permission">音声または動画ファイルの読み取り権限が必要です。</string>
+    <string name="staff_bgm_scanning">音声・動画ファイルを検索しています…</string>
+    <string name="staff_bgm_opening">音声・動画ファイルを確認しています…</string>
+    <string name="staff_bgm_no_saved">保存済みの音ゲー譜面に対応する音声・動画ファイルが見つかりません。</string>
+    <string name="staff_bgm_no_files">利用できる音声・動画ファイルが見つかりません。</string>
+    <string name="staff_bgm_library_note">Download・Music・Moviesフォルダ内の音声ファイルと、端末内の動画ファイル</string>
+    <string name="staff_bgm_error">BGMの読み込みに失敗しました</string>
+    <string name="staff_bgm_saved">音ゲー譜面を保存しました</string>
+    <string name="staff_bgm_overwrite">%1$s の保存済み音ゲー譜面を上書きしますか？</string>
+    <string name="staff_bgm_offset_title">BGM開始位置（秒）</string>
+    <string name="staff_bgm_offset_note">譜面の先頭を0秒とします。プラスはBGMを遅らせ、マイナスは譜面より先にBGMを先頭から再生します。</string>
+    <string name="staff_bgm_track_info">BGM開始 %1$+.3f秒  /  長さ %2$.3f秒</string>
+    <string name="staff_bgm_track_description">BGMトラック。左右にドラッグして開始位置を変更、タップで秒数入力。</string>
+    <string name="staff_bgm_route_title">イヤホン・外部スピーカーの接続確認</string>
+    <string name="staff_bgm_route_message">イヤホンや外部スピーカーが接続されていません。スマートフォンのスピーカーからBGMを流すと、マイクがBGMを拾い、音程判定に影響する可能性があります。接続してから再生することをおすすめします。</string>
+    <string name="staff_bgm_continue">そのまま再生</string>
+    <string name="staff_bgm_restore_score_title">譜面の上書き確認</string>
+    <string name="staff_bgm_restore_score_message">%1$s に保存されている譜面で、現在の譜面を上書きしますか？\n現在の譜面を維持する場合も、BPM・BGM開始位置・カウントは読み込みます。</string>
+    <string name="staff_bgm_restore_score_yes">譜面を上書き</string>
+    <string name="staff_bgm_restore_score_keep">現在の譜面を維持</string>
+    <string name="staff_bga_transparency">BGA透過率：%1$d%%</string>
+    <string name="staff_bga_note">0%：完全表示 / 100%：非表示（音声のみ）</string>
+    <string name="staff_bga_audio_fallback">映像を表示できないため、音声のみの再生を試みます。</string>
+</resources>

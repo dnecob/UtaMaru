@@ -70,6 +70,8 @@ class RestOutputMixer(
     // A conservative gain ceiling avoids amplifying faint artifacts/noise without bound.
     private var levelGain = 1.0
     private var levelGoal = 1.0
+    // Only the MIDI path opts into a short, fast recovery after polyphony changes.
+    private var chordRecoverySamples = 0
 
     init { require(delaySamples in 1 until ring.size) }
 
@@ -85,16 +87,25 @@ class RestOutputMixer(
     }
 
     internal fun mix(shifted: DoubleArray, input: ShortArray, count: Int, selection: Selection,
-                     voiceDetected: Boolean = false, levelReference: DoubleArray? = null) {
+                     voiceDetected: Boolean = false, levelReference: DoubleArray? = null,
+                     chordCountChanged: Boolean = false) {
         require(count in 0..shifted.size && count <= input.size &&
             (levelReference == null || count <= levelReference.size))
         mixSamples(input, count, selection, voiceDetected, { shifted[it] },
-            { levelReference?.get(it) ?: shifted[it] }) { i, value -> shifted[i] = value }
+            { levelReference?.get(it) ?: shifted[it] }, chordCountChanged) { i, value -> shifted[i] = value }
     }
 
     private inline fun mixSamples(input: ShortArray, count: Int, selection: Selection,
                                   voiceDetected: Boolean, read: (Int) -> Double,
-                                  readReference: (Int) -> Double, write: (Int, Double) -> Unit) {
+                                  readReference: (Int) -> Double, chordCountChanged: Boolean = false,
+                                  write: (Int, Double) -> Unit) {
+        if (uncappedChordGain && chordCountChanged && selection == Selection.SHIFTED) {
+            chordRecoverySamples = 5760 // 120ms at 48kHz, including note attacks.
+        } else if (selection != Selection.SHIFTED) {
+            chordRecoverySamples = 0
+        }
+        val fastRecovery = uncappedChordGain && chordRecoverySamples > 0
+        chordRecoverySamples = (chordRecoverySamples - count).coerceAtLeast(0)
         val wantShifted = if (selection == Selection.SHIFTED) 1.0 else 0.0
         val wantRaw = if (selection == Selection.RAW) 1.0 else 0.0
         if (delayedFrame.size < count) delayedFrame = ShortArray(count)
@@ -134,13 +145,18 @@ class RestOutputMixer(
                     (dryRms / wetRms).coerceIn(0.75, min(4.0, maxOf(0.75, peakCeiling)))
                 }
                 // Smooth over multiple 20ms frames: quick enough for a phrase, not pumping per sample.
-                val follow = if (desired > levelGoal) 0.18 else 0.12
+                // Do not carry a quiet solo note's gain into a louder chord, or
+                // the reverse. Leave ordinary phrase tracking unchanged.
+                val follow = if (fastRecovery) {
+                    if (desired < levelGoal) 1.0 else 0.65
+                } else if (desired > levelGoal) 0.18 else 0.12
                 levelGoal += (desired - levelGoal) * follow
             }
         }
+        val gainFollow = if (fastRecovery) 0.012 else 0.002
         for (i in 0 until count) {
             // Sample-level smoothing avoids a step when the 20ms RMS estimate changes.
-            levelGain += (levelGoal - levelGain) * 0.002
+            levelGain += (levelGoal - levelGain) * gainFollow
             shiftedGain += (wantShifted - shiftedGain) * 0.004
             rawGain += (wantRaw - rawGain) * 0.004
             val wet = read(i) * (if (matchImprovedLevel) levelGain else 1.0)

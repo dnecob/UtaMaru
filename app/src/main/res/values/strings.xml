@@ -28,7 +28,7 @@
     <string name="cpu_affinity_auto">自動（OSに任せる）</string>
 
     <string name="cpu_affinity_big">高性能コア優先</string>
-    <string name="cpu_affinity_desc">音程変換スレッドのみ高性能コアを使用します。停止中に切り替え可能。指定できない端末では自動で動作します。</string>
+    <string name="cpu_affinity_desc">ONにすると音程変換スレッドのみ高性能コアを優先します。OFFまたは指定できない端末ではOSに任せます。停止中に切り替え可能。</string>
     <string name="pitch_range_content_desc">ピッチ変換倍率の範囲。左のつまみは低音側、右のつまみは高音側</string>
     <string name="pitch_lower_side">低音側</string>
     <string name="pitch_upper_side">高音側</string>
@@ -62,6 +62,8 @@
     <string name="midi_loop_invalid">AとBを再生時間の範囲内で指定してください。</string>
     <string name="midi_velocity_fade_in">ベロシティに応じたフェードイン</string>
     <string name="midi_velocity_fade_in_hint">ベロシティが高い音符ほど素早く、低い音符ほど緩やかに発音します。音量には反映しません。</string>
+    <string name="midi_chord_presence_amount">和音時の高域補正：+%1$d dB</string>
+    <string name="midi_chord_presence_hint">和音の高域を持ち上げることで明瞭さが増しますが、高域ノイズも目立ちやすくなります。0dBで無効、単音には適用しません。</string>
     <string name="midi_part_boost_amount">ブースト指定されたパートの増幅量</string>
     <string name="short_gap_legato_title">発音の隙間補完（音質改善エンジンのみ）</string>
     <string name="short_gap_legato_desc">単音の場合はOFF、和音の場合はON推奨。\n発音終わりの母音を伸ばすことで、次の発音の準備動作などで途切れやすい音の隙間を埋めます。</string>

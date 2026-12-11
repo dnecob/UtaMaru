@@ -2,6 +2,8 @@ package org.example.voicepitchlooper
 
 import kotlin.math.abs
 import kotlin.math.sqrt
+import kotlin.math.exp
+import kotlin.math.PI
 
 /**
  * Event-driven dynamically sized PSOLA renderer at 48kHz.
@@ -13,7 +15,8 @@ internal class MidiPitchBank(
     sourcePlan: MidiPlaybackPlan,
     maxRatio: Double, minRatio: Double,
     enableShortGapLegato: Boolean = false,
-    private val velocityFadeInEnabled: Boolean = false
+    private val velocityFadeInEnabled: Boolean = false,
+    chordPresenceDb: Int = ChordPresence.DEFAULT_DB
 ) {
     // Keep the stored MIDI / AB coordinate system at 24kHz for compatibility.
     // Convert only the runtime plan to the 48kHz PCM clock.
@@ -116,6 +119,11 @@ internal class MidiPitchBank(
     // Only allocate the extra frame for songs with boosted parts.
     val levelReference: DoubleArray? = if (plan.boostedParts.isNotEmpty()) DoubleArray(960) else null
     private val dry = DoubleArray(960)
+    // Chord-only presence lift. Separate states for the ordinary mix and
+    // boost increment keep the RMS reference and part boosts consistent.
+    private val chordPresence = ChordPresence(chordPresenceDb)
+    private val boostPresence = ChordPresence(chordPresenceDb)
+
     private var edgeIndex = 0
     private var previousPosition = -1L
     private var playingNotes = 0
@@ -132,6 +140,10 @@ internal class MidiPitchBank(
     // pause-on-silence or startup grace freezes score at a note-on event,
     // (clock - note.startSample) stays 0 and otherwise mutes the note forever.
     private val attackElapsed = LongArray(voiceCount)
+
+    // True if a rendered frame crossed a non-rest change in polyphony.
+    var chordCountChanged: Boolean = false
+        private set
 
     fun activeCount(): Int = playingNotes
     fun activeCaption(): String = buildString {
@@ -175,6 +187,7 @@ internal class MidiPitchBank(
                inputHz: Double?, minRatio: Double, maxRatio: Double,
                highPassPercent: Int, upcomingInputRms: Double = 0.0): DoubleArray {
         require(length in 0..960 && length <= input.size)
+        chordCountChanged = false
         out.fill(0.0, 0, length)
         if (source != null) {
             prepareSource(input, length, clock, advance, inputHz, upcomingInputRms)
@@ -183,7 +196,11 @@ internal class MidiPitchBank(
         var offset = 0
         while (offset < length) {
             val absolute = clock + if (advance) offset.toLong() else 0L
+            val beforeCount = playingNotes
             consume(absolute)
+            if (beforeCount > 0 && playingNotes > 0 && beforeCount != playingNotes) {
+                chordCountChanged = true
+            }
             val local = absolute % plan.lengthSamples
             // End exactly at the next note on/off, or song-loop boundary.
             val toNext = if (!advance) length - offset else {
@@ -273,6 +290,11 @@ internal class MidiPitchBank(
                     value /= normalization
                     boostExtra /= normalization
                 }
+                // Fade the EQ with the existing fade-weighted voice count.
+                // Single active voice is an exact bypass; keep filter history warm.
+                val presence = (effectiveVoices - 1.0).coerceIn(0.0, 1.0)
+                value = chordPresence.process(value, presence)
+                if (levelReference != null) boostExtra = boostPresence.process(boostExtra, presence)
                 // Keep the ordinary chord and boost increment separate until
                 // the common dry path has been filtered and added.
                 if (levelReference != null) {
@@ -286,16 +308,32 @@ internal class MidiPitchBank(
             for (i in 0 until segment) {
                 val index = offset + i
                 if (levelReference != null) {
-                    // Preserve the original unboosted signal (including its
-                    // existing clamp). Do not clip away the extra boost here;
-                    // PCM conversion at the final output remains the boundary.
-                    val ordinary = (levelReference[index] + dry[i]).coerceIn(-32768.0, 32767.0)
+                    // Preserve the full unboosted mix for RMS matching.
+                    // Saturation belongs only at the final PCM output boundary.
+                    val ordinary = levelReference[index] + dry[i]
                     levelReference[index] = ordinary
                     out[index] += ordinary
-                } else out[index] = (out[index] + dry[i]).coerceIn(-32768.0, 32767.0)
+                } else out[index] += dry[i]
             }
             offset += segment
         }
         return out
+    }
+}
+
+/** Complementary one-pole high shelf, nominal corner 1.5kHz at 48kHz.
+ * Full strength reaches the configured gain at Nyquist. No allocations or lookahead. */
+internal class ChordPresence(gainDb: Int = DEFAULT_DB) {
+    companion object {
+        const val DEFAULT_DB = 6
+        const val MAX_DB = 12
+    }
+    private val pole = exp(-2.0 * PI * 1500.0 / 48000.0)
+    private var low = 0.0
+    private val lift = (Math.pow(10.0, gainDb.coerceIn(0, MAX_DB) / 20.0) - 1.0) * (1.0 + pole) / (2.0 * pole)
+    fun process(sample: Double, amount: Double): Double {
+        low += (1.0 - pole) * (sample - low)
+        if (amount <= 0.0 || lift == 0.0) return sample
+        return sample + (sample - low) * lift * amount
     }
 }

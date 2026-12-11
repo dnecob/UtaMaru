@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_sync_rate">同步率：%1$.1f%%</string>
+</resources>

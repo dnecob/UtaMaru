@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_tolerance_title">Pitch tolerance</string>
+    <string name="staff_game_tolerance_percent">Pitch tolerance: %1$d%%</string>
+    <string name="staff_game_tolerance_next_play">Applies from the next play</string>
+</resources>

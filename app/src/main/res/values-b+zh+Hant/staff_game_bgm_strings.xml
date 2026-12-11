@@ -1,0 +1,30 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="staff_bgm_add">新增背景音樂・影片</string>
+    <string name="staff_bgm_remove">移除背景音樂・影片</string>
+    <string name="staff_bgm_save">儲存音遊樂譜</string>
+    <string name="staff_bgm_load">載入音遊樂譜</string>
+    <string name="staff_bgm_permission">需要讀取音訊或影片檔案的權限。</string>
+    <string name="staff_bgm_scanning">正在搜尋音訊和影片檔案…</string>
+    <string name="staff_bgm_opening">正在確認媒體檔案…</string>
+    <string name="staff_bgm_no_saved">找不到對應已儲存音遊樂譜的音訊或影片檔案。</string>
+    <string name="staff_bgm_no_files">找不到可存取的音訊或影片檔案。</string>
+    <string name="staff_bgm_library_note">Download、Music 和 Movies 資料夾中的音訊檔案，以及裝置中的影片</string>
+    <string name="staff_bgm_error">無法載入背景音樂</string>
+    <string name="staff_bgm_saved">已儲存音遊樂譜</string>
+    <string name="staff_bgm_overwrite">要覆寫 %1$s 的已儲存音遊樂譜嗎？</string>
+    <string name="staff_bgm_offset_title">背景音樂開始位置（秒）</string>
+    <string name="staff_bgm_offset_note">樂譜開頭為 0 秒。正值延後背景音樂，負值則在樂譜開始前從頭播放背景音樂。</string>
+    <string name="staff_bgm_track_info">背景音樂開始 %1$+.3f 秒 / 長度 %2$.3f 秒</string>
+    <string name="staff_bgm_track_description">背景音樂軌。左右拖曳以移動，點按以輸入秒數。</string>
+    <string name="staff_bgm_route_title">確認耳機或外接喇叭</string>
+    <string name="staff_bgm_route_message">未連接耳機或外接喇叭。手機喇叭播放的背景音樂可能被麥克風收錄，影響音高判定。建議連接耳機後再播放。</string>
+    <string name="staff_bgm_continue">仍要播放</string>
+    <string name="staff_bgm_restore_score_title">確認覆寫樂譜</string>
+    <string name="staff_bgm_restore_score_message">要以 %1$s 的已儲存樂譜覆寫目前的樂譜嗎？\n即使保留目前的樂譜，也會載入 BPM、背景音樂開始位置和預備拍。</string>
+    <string name="staff_bgm_restore_score_yes">覆寫樂譜</string>
+    <string name="staff_bgm_restore_score_keep">保留目前樂譜</string>
+    <string name="staff_bga_transparency">BGA 透明度：%1$d%%</string>
+    <string name="staff_bga_note">0%：完全顯示 / 100%：隱藏（僅播放音訊）</string>
+    <string name="staff_bga_audio_fallback">無法顯示影片，將嘗試僅播放音訊。</string>
+</resources>

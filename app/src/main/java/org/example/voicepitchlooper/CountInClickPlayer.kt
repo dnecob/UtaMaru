@@ -13,7 +13,7 @@ import android.os.SystemClock
 /** One clocked PCM stream; audio and UI count use the actual playback-head position. */
 class CountInClickPlayer(
     private val context: Context,
-    private val bpm: Int,
+    private val bpm: Double,
     private val onCount: (Int) -> Unit,
     private val onFinished: (String?) -> Unit
 ) {

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_game_tolerance_title">音程判定の許容範囲</string>
+    <string name="staff_game_tolerance_percent">音程判定の許容範囲：%1$d%%</string>
+    <string name="staff_game_tolerance_next_play">次のプレイから反映</string>
+</resources>

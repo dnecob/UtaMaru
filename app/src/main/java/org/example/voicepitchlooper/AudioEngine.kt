@@ -77,7 +77,7 @@ class AudioEngine(
     @Volatile private var activePcSocket: Socket? = null
 
     @Synchronized
-    internal fun start(notes: List<ScoreNote>, bpm: Int, voiceMode: Boolean,
+    internal fun start(notes: List<ScoreNote>, bpm: Double, voiceMode: Boolean,
               outputTarget: OutputTarget = OutputTarget.ANDROID, pcHost: String = "127.0.0.1",
               voiceEngine: VoiceEngine = VoiceEngine.STANDARD, noiseGateEnabled: Boolean = true,
               noiseGateThresholdPercent: Int = 100,
@@ -89,9 +89,10 @@ class AudioEngine(
               midiPlan: MidiPlaybackPlan? = null,
               cpuAffinityMode: DspCpuAffinity.Mode = DspCpuAffinity.Mode.BIG,
               midiVelocityFadeInEnabled: Boolean = false,
-              shortGapLegatoEnabled: Boolean = false) {
+              shortGapLegatoEnabled: Boolean = false,
+              midiChordPresenceDb: Int = ChordPresence.DEFAULT_DB) {
         check(worker?.isAlive != true) { "音声処理の停止中です。もう一度試してください。" }
-        require((notes.isNotEmpty() || (voiceMode && directMic) || midiPlan != null) && bpm in ScoreParser.MIN_BPM..500)
+        require((notes.isNotEmpty() || (voiceMode && directMic) || midiPlan != null) && bpm in ScoreParser.MIN_BPM.toDouble()..500.0)
         require(midiPlan != null || directMic || bpm <= ScoreParser.MAX_BPM)
         require(!directMic || voiceMode) { "生マイクは音声入力モードのみ有効です" }
         require(midiPlan == null || (voiceMode && !directMic &&
@@ -112,7 +113,7 @@ class AudioEngine(
                     noiseGateEnabled, noiseGateThresholdPercent, restMode, pauseScoreOnSilence,
                     maxPitchRatio, minPitchRatio,
                     nearUnityEnabled, originalMonitor, directMic, midiPlan, cpuAffinityMode,
-                    midiVelocityFadeInEnabled, shortGapLegatoEnabled)
+                    midiVelocityFadeInEnabled, shortGapLegatoEnabled, midiChordPresenceDb)
             } catch (e: Exception) {
                 if (running) {
                     // A refused TCP connection means nothing is listening at the
@@ -149,7 +150,7 @@ class AudioEngine(
     }
 
     @SuppressLint("MissingPermission")  // RECORD_AUDIO checked by MainActivity.
-    private fun runAudio(notes: List<ScoreNote>, bpm: Int, voiceMode: Boolean,
+    private fun runAudio(notes: List<ScoreNote>, bpm: Double, voiceMode: Boolean,
                          outputTarget: OutputTarget, pcHost: String, voiceEngine: VoiceEngine,
                          noiseGateEnabled: Boolean, noiseGateThresholdPercent: Int,
                          restMode: RestPlaybackMode,
@@ -158,7 +159,7 @@ class AudioEngine(
                          nearUnityEnabled: Boolean, originalMonitor: Boolean,
                          directMic: Boolean, midiPlan: MidiPlaybackPlan?,
                          cpuAffinityMode: DspCpuAffinity.Mode, midiVelocityFadeInEnabled: Boolean,
-                         shortGapLegatoEnabled: Boolean) {
+                         shortGapLegatoEnabled: Boolean, midiChordPresenceDb: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var track: AudioTrack? = null
         var record: AudioRecord? = null
@@ -224,7 +225,8 @@ class AudioEngine(
                     enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled) else null
             val midiBank = midiPlan?.let { MidiPitchBank(it, maxPitchRatio, minPitchRatio,
                 enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled,
-                velocityFadeInEnabled = midiVelocityFadeInEnabled) }
+                velocityFadeInEnabled = midiVelocityFadeInEnabled,
+                chordPresenceDb = midiChordPresenceDb) }
             val previousShifter = if (voiceMode && !directMic && voiceEngine == VoiceEngine.STANDARD)
                 LegacyPitchShifter(maxPitchRatio, minPitchRatio) else null
             if (voiceMode && !directMic &&
@@ -572,7 +574,8 @@ class AudioEngine(
                     }
                     // Preserve delayed dry/wet RMS reference. SHIFTED adds no dry audio.
                     if (midiWide != null) restMixer!!.mix(midiWide, captured, count,
-                        restSelection, voiceDetected = voiceDetected, levelReference = midiBank?.levelReference)
+                        restSelection, voiceDetected = voiceDetected, levelReference = midiBank?.levelReference,
+                        chordCountChanged = midiBank?.chordCountChanged == true)
                     else restMixer!!.mix(output, captured, count,
                         restSelection, voiceDetected = voiceDetected)
                 }

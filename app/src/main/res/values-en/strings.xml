@@ -3,7 +3,7 @@
     <string name="app_name">UtaMaru</string>
     <string name="ui_001">Android 12+ | PC microphone · Beta 0.8.7.21</string>
     <string name="ui_002">Edit score</string>
-    <string name="ui_003">Example: D3A3F# GB3G3GF#4E4D4 A3B3C#4D4 (one note = sixteenth note, space = sixteenth rest, # = sharp, number = octave)</string>
+    <string name="ui_003">Example: D3A3F# GB3G3GF#4E4D4 A3B3C#4D4@80.1 (one note = sixteenth note, space = sixteenth rest, # = sharp, number = octave, final @ = BPM)</string>
     <string name="ui_004">♫ Edit on staff</string>
     <string name="ui_005">Drag vertically by semitone; 1-second preview. Starts with 1 bar; you can add more.</string>
     <string name="ui_006">Score presets (up to 3)</string>
@@ -27,7 +27,7 @@
     <string name="ui_026">The previous pitch carries over from the end of the loop.</string>
     <string name="ui_027">Output boost</string>
     <string name="ui_028">Adjust output boost</string>
-    <string name="ui_029">Applies to phone playback and PC output. 0 dB is the original level. Can be adjusted during playback. Excessive gain risks noise and feedback. Peak limiting helps prevent clipping.</string>
+    <string name="ui_029">Can be adjusted during playback. Except when using earphone output, excessive gain risks noise and feedback.</string>
     <string name="ui_030">Play score with test tones</string>
     <string name="ui_031">Use on phone (speaker / headphones)</string>
     <string name="ui_032">Play microphone with pitch correction</string>
@@ -99,20 +99,20 @@
     <string name="ui_099">Preparing microphone…</string>
     <string name="ui_100">Record from start</string>
     <string name="ui_101">Record from cursor</string>
-    <string name="ui_102">After an 8-count metronome, overwrite notes at the selected grid resolution. Unrecorded sections remain unchanged. Recording can be undone.</string>
+    <string name="ui_102">Conversion of the input audio into musical notes starts after an 8-count. Notes are overwritten at the selected grid resolution. Unrecorded sections remain unchanged. Recording can be undone.</string>
     <string name="ui_103">Start recording</string>
     <string name="ui_104">Recording cancelled</string>
     <string name="ui_105">Scroll score</string>
     <string name="ui_106">Create score by humming/whistling (overwrite recorded section only)</string>
     <string name="ui_107">Beats until recording starts</string>
-    <string name="ui_108">8-count metronome → record → quantize to selected grid.</string>
+    <string name="ui_108">Conversion of the input audio into musical notes starts after an 8-count.</string>
     <string name="ui_109">▶ Play from start</string>
     <string name="ui_110">Insert/delete beats (shift following notes)</string>
     <string name="ui_111">Insert rest\n(shift right one grid cell)</string>
     <string name="ui_112">Inserted rest and added 1 bar at the end</string>
     <string name="ui_113">Rest inserted</string>
     <string name="ui_114">Delete selected cell\n(shift notes left)</string>
-    <string name="ui_115">Keep 4/4: insertions use trailing rests or add a bar. Deleting fills the end with rests.</string>
+    <string name="ui_115">Keep 4/4: insertions use trailing rests or add a bar.</string>
     <string name="ui_116">Add/remove bars (4 beats each)</string>
     <string name="ui_117">Add bar at end</string>
     <string name="ui_118">Add 4 bars at end</string>
@@ -185,8 +185,8 @@
     <string name="ui_186">Display language</string>
     <string name="ui_187">Automatic (device language)</string>
     <string name="ui_188">Change language while playback is stopped</string>
-    <string name="ui_dynamic_001">Score: {0} BPM (change in staff editor)</string>
-    <string name="ui_dynamic_002">Current: +{0} dB (up to ~{1}×)</string>
+    <string name="ui_dynamic_001">Score: {0} BPM (change with a final @ or in the staff editor)</string>
+    <string name="ui_dynamic_002">Current: +{0} dB</string>
     <string name="ui_dynamic_004">Rest: {0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
     <string name="ui_dynamic_006">Loaded preset {0}: {1} — tap Save to keep changes</string>
@@ -285,8 +285,8 @@
     <string name="cpu_affinity_title">CPU core mode</string>
     <string name="cpu_affinity_auto">Auto (OS default)</string>
 
-    <string name="cpu_affinity_big">Performance cores</string>
-    <string name="cpu_affinity_desc">Applies to the pitch-processing thread only. Change while stopped. Falls back to automatic scheduling if unavailable.</string>
+    <string name="cpu_affinity_big">Prefer performance cores</string>
+    <string name="cpu_affinity_desc">When enabled, only the pitch-processing thread prefers performance cores. When disabled or unavailable, scheduling is left to the OS. Change while stopped.</string>
     <string name="ui_020">Pitch-shift ratio range</string>
     <string name="ui_dynamic_003">Current range: {0}–{1}×</string>
     <string name="pitch_range_content_desc">Pitch-ratio range. Left thumb sets the lower limit, right thumb sets the upper limit</string>
@@ -322,6 +322,8 @@
     <string name="midi_loop_invalid">Set A and B within the playback duration.</string>
     <string name="midi_velocity_fade_in">Velocity-based fade-in</string>
     <string name="midi_velocity_fade_in_hint">Higher note velocity produces a faster attack; lower velocity produces a slower attack. Volume is unaffected.</string>
+    <string name="midi_chord_presence_amount">Chord high-frequency boost: +%1$d dB</string>
+    <string name="midi_chord_presence_hint">Boosting the high frequencies of chords improves clarity, but can also make high-frequency noise more noticeable. 0 dB disables it. Single notes are unaffected.</string>
     <string name="midi_part_boost_amount">Gain for boosted parts</string>
     <string name="short_gap_legato_title">Speech gap filling (Improved Sound engine only)</string>
     <string name="short_gap_legato_desc">OFF recommended for single notes, ON for chords.\nExtends the vowel at the end of a sound to fill short gaps, such as those caused by preparing to pronounce the next sound.</string>
@@ -405,4 +407,5 @@
     <string name="monitor_overrun_max">20 ms overruns (peak): {0}/5 s / longest run {1}</string>
     <string name="midi_part_caption">Ch%1$d  %2$s  (%3$d notes)</string>
     <string name="midi_part_preview_desc">Preview / stop %1$s</string>
+    <string name="score_tempo_suffix_invalid">Enter a BPM from 10 to 200 after the final @ (e.g. @80.1).</string>
 </resources>

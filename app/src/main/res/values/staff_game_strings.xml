@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="staff_mode_game">トレーニング</string>
+    <string name="staff_mode_edit">五線譜編集</string>
+</resources>

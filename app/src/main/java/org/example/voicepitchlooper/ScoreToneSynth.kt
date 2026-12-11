@@ -12,12 +12,13 @@ import kotlin.math.sin
  */
 class ScoreToneSynth(
     notes: List<ScoreNote>,
-    private val bpm: Int,
+    private val bpm: Double,
     private val sampleRate: Int = 48_000,
     initialBeat: Int = 0
 ) {
     private val score = notes.toList()
-    private val beatDenominator = sampleRate * 60L / ScoreParser.SLOTS_PER_QUARTER
+    private val bpmUnits = scoreBpmUnits(bpm)
+    private val beatDenominator = sampleRate * 60L * SCORE_BPM_SCALE / ScoreParser.SLOTS_PER_QUARTER
     private val weights = DoubleArray(10)
     private val runStart = IntArray(score.size)
     private val runEnd = IntArray(score.size)
@@ -30,11 +31,11 @@ class ScoreToneSynth(
 
     init {
         require(score.isNotEmpty())
-        require(bpm in ScoreParser.MIN_BPM..ScoreParser.MAX_BPM && sampleRate > 0)
+        require(bpm in ScoreParser.MIN_BPM.toDouble()..ScoreParser.MAX_BPM.toDouble() && sampleRate > 0)
         require(initialBeat in score.indices)
         // Seek to the first sample belonging to the requested beat. Using the
         // same integer beat clock keeps timing aligned after seeking and looping.
-        samplePosition = (initialBeat.toLong() * beatDenominator + bpm - 1) / bpm
+        samplePosition = (initialBeat.toLong() * beatDenominator + bpmUnits - 1) / bpmUnits
         for (i in score.indices) runStart[i] = if (i > 0 && score[i].frequency == score[i - 1].frequency) runStart[i - 1] else i
         for (i in score.indices.reversed()) runEnd[i] = if (i < score.lastIndex && score[i].frequency == score[i + 1].frequency) runEnd[i + 1] else i + 1
     }
@@ -46,11 +47,11 @@ class ScoreToneSynth(
 
     fun positionAtSample(sample: Long): Double {
         val cycle = beatDenominator * score.size
-        return ((sample * bpm) % cycle).toDouble() / beatDenominator
+        return ((sample * bpmUnits) % cycle).toDouble() / beatDenominator
     }
 
     fun beatAt(sample: Long): Int =
-        (((sample.coerceAtLeast(0L) * bpm) / beatDenominator) % score.size).toInt()
+        (((sample.coerceAtLeast(0L) * bpmUnits) / beatDenominator) % score.size).toInt()
 
     /** Writes exactly [count] samples, including accurate boundaries *inside* the block. */
     fun render(out: ShortArray, count: Int = out.size) {
@@ -75,10 +76,10 @@ class ScoreToneSynth(
             if (hz == null) {
                 out[i] = 0
             } else {
-                val beatPart = (samplePosition * bpm % beatDenominator).toDouble() /
+                val beatPart = (samplePosition * bpmUnits % beatDenominator).toDouble() /
                     beatDenominator.toDouble()
                 // Short predictable fades prevent clicks while preserving the actual beat length.
-                val firstCycle = samplePosition * bpm / beatDenominator < score.size
+                val firstCycle = samplePosition * bpmUnits / beatDenominator < score.size
                 val start = if (firstCycle) maxOf(startSlot, runStart[beat]) else runStart[beat]
                 val envelope = min(1.0, min((beat - start + beatPart) / fadeFraction,
                     (runEnd[beat] - beat - beatPart) / fadeFraction)).coerceAtLeast(0.0)
