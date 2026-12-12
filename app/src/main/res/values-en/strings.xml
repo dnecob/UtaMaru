@@ -306,7 +306,7 @@
     <string name="midi_library_open_error">Could not open MIDI file</string>
     <string name="midi_library_subtitle">MIDI files in the Download or Music folder</string>
     <string name="midi_library_settings_notice">Settings are saved automatically for each MIDI file in this list. Settings for MIDI files no longer in the Download or Music library are deleted automatically (search filters do not count).</string>
-    <string name="midi_part_polyphony_notice">As the number of simultaneous notes increases, voices overlap, making pitches and words harder to distinguish when speaking quickly.</string>
+    <string name="midi_part_polyphony_notice">The more notes sound simultaneously, the harder it becomes to distinguish pitches and words. The average and median in parentheses are velocity values.</string>
     <string name="midi_octave_loop_next">Advanced settings</string>
     <string name="midi_loop_previous_bar">Move %1$s back 0.1 s</string>
     <string name="midi_loop_next_bar">Move %1$s forward 0.1 s</string>
@@ -320,8 +320,8 @@
     <string name="midi_loop_preview_b">▶ B</string>
     <string name="midi_loop_stop">■ Stop</string>
     <string name="midi_loop_invalid">Set A and B within the playback duration.</string>
-    <string name="midi_velocity_fade_in">Velocity-based fade-in</string>
-    <string name="midi_velocity_fade_in_hint">Higher note velocity produces a faster attack; lower velocity produces a slower attack. Volume is unaffected.</string>
+    <string name="midi_velocity_volume">Apply velocity to volume</string>
+    <string name="midi_velocity_volume_hint">Higher note velocity produces louder notes; lower velocity produces quieter notes. When off, velocity does not affect volume.</string>
     <string name="midi_chord_presence_amount">Chord high-frequency boost: +%1$d dB</string>
     <string name="midi_chord_presence_hint">Boosting the high frequencies of chords improves clarity, but can also make high-frequency noise more noticeable. 0 dB disables it. Single notes are unaffected.</string>
     <string name="midi_part_boost_amount">Gain for boosted parts</string>
@@ -405,7 +405,8 @@
     <string name="monitor_dsp">DSP mean / max / RTF (last 5 s): {0}</string>
     <string name="monitor_overrun">20 ms overruns (last 5 s): {0} / longest run {1}</string>
     <string name="monitor_overrun_max">20 ms overruns (peak): {0}/5 s / longest run {1}</string>
-    <string name="midi_part_caption">Ch%1$d  %2$s  (%3$d notes)</string>
+    <string name="midi_part_caption">Ch%1$d  %2$s  (%3$d notes · %6$d simultaneous · avg %4$.1f / median %5$.1f)</string>
+    <string name="midi_part_preview_velocity">Apply velocity to preview volume</string>
     <string name="midi_part_preview_desc">Preview / stop %1$s</string>
     <string name="score_tempo_suffix_invalid">Enter a BPM from 10 to 200 after the final @ (e.g. @80.1).</string>
 </resources>

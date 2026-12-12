@@ -57,6 +57,9 @@ internal class MidiPreviewTimeline(val ranges: List<Pair<Long, Long>>) {
     }
     val durationMs: Long get() = endsMs.last()
 
+    /** True until the one B-to-A seam has actually been reached. */
+    fun hasWrapRemaining(elapsedMs: Long): Boolean = ranges.size > 1 && elapsedMs < endsMs.first()
+
     fun sourcePosition(elapsedMs: Long): Long {
         val elapsed = elapsedMs.coerceIn(0L, durationMs)
         var startMs = 0L

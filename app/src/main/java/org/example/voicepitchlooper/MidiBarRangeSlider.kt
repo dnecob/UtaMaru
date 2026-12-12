@@ -18,11 +18,14 @@ internal class MidiTimeRangeSlider(context: Context, private val total: Long) : 
     private var playbackPosition: Long? = null
     private val playbackMarker = Path()
     var onRangeChanged: ((Long, Long) -> Unit)? = null
+    var onPlaybackSeek: ((Long) -> Unit)? = null
+    var previewPlaying = false
+    private var seekDragPosition: Long? = null
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val palette = UiTheme.palette(context)
     private val density = resources.displayMetrics.density
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private var pendingThumb = 0 // 1 = A, 2 = B, 3 = ambiguous until drag direction
+    private var pendingThumb = 0 // 1 = A, 2 = B, 3 = ambiguous, 4 = playback seek
     private var dragging = 0
     private var rejectedVertical = false
     private var downX = 0f
@@ -92,8 +95,8 @@ internal class MidiTimeRangeSlider(context: Context, private val total: Long) : 
             thumb(canvas, aX(), "A", palette.low)
             thumb(canvas, bX(), "B", palette.high)
         }
-        // Small, non-interactive pointer above the A/B handles; never affects dragging.
-        playbackPosition?.let { position ->
+        // During a seek gesture show the requested position, not the old playback clock.
+        (seekDragPosition ?: playbackPosition)?.let { position ->
             val x = boundaryX(position)
             ink.style = Paint.Style.FILL
             ink.color = palette.ink
@@ -111,9 +114,15 @@ internal class MidiTimeRangeSlider(context: Context, private val total: Long) : 
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (abs(event.y - levelY()) > dp(24f)) return false
-                val da = abs(event.x - aX()); val db = abs(event.x - bX())
-                if (minOf(da, db) > dp(24f)) return false
-                pendingThumb = if (abs(da - db) < dp(1f)) 3 else if (da < db) 1 else 2
+                if (previewPlaying) {
+                    pendingThumb = 4
+                    seekDragPosition = playbackTarget(event.x)
+                    invalidate()
+                } else {
+                    val da = abs(event.x - aX()); val db = abs(event.x - bX())
+                    if (minOf(da, db) > dp(24f)) return false
+                    pendingThumb = if (abs(da - db) < dp(1f)) 3 else if (da < db) 1 else 2
+                }
                 dragging = 0; rejectedVertical = false
                 downX = event.x; downY = event.y
                 return true
@@ -131,13 +140,19 @@ internal class MidiTimeRangeSlider(context: Context, private val total: Long) : 
                     dragOrigin = if (dragging == 1) aX() else bX()
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
-                updateAt(dragOrigin + event.x - downX)
+                if (dragging == 4) {
+                    seekDragPosition = playbackTarget(event.x)
+                    invalidate()
+                } else updateAt(dragOrigin + event.x - downX)
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                if (dragging != 0) updateAt(dragOrigin + event.x - downX)
+                val seek = if (pendingThumb == 4 && !rejectedVertical && previewPlaying)
+                    playbackTarget(event.x) else null
+                if (dragging in 1..2) updateAt(dragOrigin + event.x - downX)
                 val handled = pendingThumb != 0
                 resetGesture()
+                if (seek != null) onPlaybackSeek?.invoke(seek)
                 if (handled) performClick()
                 return handled
             }
@@ -152,7 +167,13 @@ internal class MidiTimeRangeSlider(context: Context, private val total: Long) : 
     private fun resetGesture() {
         parent?.requestDisallowInterceptTouchEvent(false)
         pendingThumb = 0; dragging = 0; rejectedVertical = false
+        seekDragPosition = null
         invalidate()
+    }
+
+    private fun playbackTarget(x: Float): Long {
+        val fraction = ((x - leftX()).toDouble() / (rightX() - leftX())).coerceIn(0.0, 1.0)
+        return MidiTimeRange.snap(fraction, total).coerceIn(a, b - minOf(24L, b - a))
     }
 
     private fun updateAt(x: Float) {

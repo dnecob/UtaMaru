@@ -88,7 +88,7 @@ class AudioEngine(
               directMic: Boolean = false,
               midiPlan: MidiPlaybackPlan? = null,
               cpuAffinityMode: DspCpuAffinity.Mode = DspCpuAffinity.Mode.BIG,
-              midiVelocityFadeInEnabled: Boolean = false,
+              midiVelocityVolumeEnabled: Boolean = false,
               shortGapLegatoEnabled: Boolean = false,
               midiChordPresenceDb: Int = ChordPresence.DEFAULT_DB) {
         check(worker?.isAlive != true) { "音声処理の停止中です。もう一度試してください。" }
@@ -113,7 +113,7 @@ class AudioEngine(
                     noiseGateEnabled, noiseGateThresholdPercent, restMode, pauseScoreOnSilence,
                     maxPitchRatio, minPitchRatio,
                     nearUnityEnabled, originalMonitor, directMic, midiPlan, cpuAffinityMode,
-                    midiVelocityFadeInEnabled, shortGapLegatoEnabled, midiChordPresenceDb)
+                    midiVelocityVolumeEnabled, shortGapLegatoEnabled, midiChordPresenceDb)
             } catch (e: Exception) {
                 if (running) {
                     // A refused TCP connection means nothing is listening at the
@@ -158,7 +158,7 @@ class AudioEngine(
                          maxPitchRatio: Double, minPitchRatio: Double,
                          nearUnityEnabled: Boolean, originalMonitor: Boolean,
                          directMic: Boolean, midiPlan: MidiPlaybackPlan?,
-                         cpuAffinityMode: DspCpuAffinity.Mode, midiVelocityFadeInEnabled: Boolean,
+                         cpuAffinityMode: DspCpuAffinity.Mode, midiVelocityVolumeEnabled: Boolean,
                          shortGapLegatoEnabled: Boolean, midiChordPresenceDb: Int) {
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var track: AudioTrack? = null
@@ -225,7 +225,7 @@ class AudioEngine(
                     enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled) else null
             val midiBank = midiPlan?.let { MidiPitchBank(it, maxPitchRatio, minPitchRatio,
                 enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled,
-                velocityFadeInEnabled = midiVelocityFadeInEnabled,
+                velocityVolumeEnabled = midiVelocityVolumeEnabled,
                 chordPresenceDb = midiChordPresenceDb) }
             val previousShifter = if (voiceMode && !directMic && voiceEngine == VoiceEngine.STANDARD)
                 LegacyPitchShifter(maxPitchRatio, minPitchRatio) else null

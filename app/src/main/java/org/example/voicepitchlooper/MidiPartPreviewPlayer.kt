@@ -20,24 +20,26 @@ class MidiPartPreviewPlayer(private val context: Context) {
     private var timeout: Runnable? = null
     private var positionPoll: Runnable? = null
 
-    fun play(source: MidiScore, partId: Int, onFinished: (Throwable?) -> Unit) {
-        playFile(20_000L, onFinished) { source.preparePartNativeMidi(partId) }
+    fun play(source: MidiScore, partId: Int, useVelocity: Boolean = true,
+             onFinished: (Throwable?) -> Unit) {
+        playFile(20_000L, onFinished) { source.preparePartNativeMidi(partId, useVelocity) }
     }
 
     fun playSelected(source: MidiScore, parts: Set<Int>, shift: Int, loop: MidiLoop?,
-                     preview: MidiPreview, onPosition: (Long) -> Unit,
+                     preview: MidiPreview, useVelocity: Boolean, seekPosition: Long? = null,
+                     wrapAfterSeek: Boolean = true, onPosition: (Long, Boolean) -> Unit,
                      onFinished: (Throwable?) -> Unit) {
-        val timeline = source.previewTimeline(loop, preview)
+        val timeline = source.previewTimeline(loop, preview, seekPosition, wrapAfterSeek)
         var lastElapsed = 0L // Both native preview paths call back on the main thread.
         playFile(null, onFinished,
             onPosition = { elapsed ->
                 lastElapsed = maxOf(lastElapsed, elapsed.toLong())
-                onPosition(timeline.sourcePosition(lastElapsed))
+                onPosition(timeline.sourcePosition(lastElapsed), timeline.hasWrapRemaining(lastElapsed))
             },
             // Retain the presentation-clock path for short previews. Long songs use
             // the native player's media position rather than decoding the entire song into RAM.
             useShortPcm = timeline.durationMs <= 10_000L) {
-            source.prepareSelectedNativeMidi(parts, shift, loop, preview)
+            source.prepareSelectedNativeMidi(parts, shift, loop, preview, useVelocity, seekPosition, wrapAfterSeek)
         }
     }
 

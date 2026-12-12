@@ -117,7 +117,7 @@ class MainActivity : Activity() {
         const val REQUEST_GAME_MEDIA_PERMISSION = 216
         const val MIDI_LIBRARY_PERMISSION_ASKED = "midi_library_permission_asked"
         const val CPU_AFFINITY_MODE = "cpu_affinity_mode"
-        const val MIDI_VELOCITY_FADE_IN = "midi_velocity_fade_in"
+        const val MIDI_VELOCITY_VOLUME = "midi_velocity_volume"
         const val MIDI_CHORD_PRESENCE_DB = "midi_chord_presence_db"
         // New keys intentionally ignore stale settings from before the range UI was removed.
         const val PITCH_RANGE_MIN = "pitch_range_min_v2"
@@ -1025,11 +1025,13 @@ class MainActivity : Activity() {
         private val rangeSlider = MidiTimeRangeSlider(this@MainActivity, total).apply {
             setRange(range.a, range.b)
             onRangeChanged = { first, last -> changeRange(MidiLoop(first, last)) }
+            onPlaybackSeek = { position -> seekPreview(position) }
         }
         private val buttons = mutableListOf<Button>()
         private var playing: Button? = null
         private var playingMode: MidiPreview? = null
         private var playingShift: Int? = null
+        private var playingWrapRemaining = false
         private var shownTimeStep = -1L
         private val playbackTime = label(getString(R.string.midi_loop_current_time, "—"), 14f, bold = true).apply {
             gravity = Gravity.CENTER
@@ -1147,6 +1149,8 @@ class MainActivity : Activity() {
             playing = null
             playingMode = null
             playingShift = null
+            playingWrapRemaining = false
+            rangeSlider.previewPlaying = false
             rangeSlider.setPlaybackPosition(null)
             shownTimeStep = -1L
             playbackTime.text = getString(R.string.midi_loop_current_time, "—")
@@ -1160,11 +1164,25 @@ class MainActivity : Activity() {
             // A/B audition so a change during playback also takes effect.
             startPreview(button, mode, newShift)
         }
+        fun onVelocityChanged() {
+            val button = playing ?: return
+            val mode = playingMode ?: return
+            if (!enabled.isChecked || midiPartPreviewPlayer == null) return
+            // Rebuild the same preview with the newly saved velocity setting.
+            startPreview(button, mode, shift())
+        }
         private fun play(button: Button, mode: MidiPreview) {
             if (playing === button && midiPartPreviewPlayer != null) { stop(); return }
             startPreview(button, mode, shift())
         }
-        private fun startPreview(button: Button, mode: MidiPreview, octaveShift: Int) {
+        private fun seekPreview(position: Long) {
+            val button = playing ?: return
+            val mode = playingMode ?: return
+            if (!enabled.isChecked || midiPartPreviewPlayer == null) return
+            startPreview(button, mode, playingShift ?: shift(), position, playingWrapRemaining)
+        }
+        private fun startPreview(button: Button, mode: MidiPreview, octaveShift: Int,
+                                 seekPosition: Long? = null, wrapAfterSeek: Boolean = true) {
             stop()
             try {
                 val loop = selection()
@@ -1172,8 +1190,18 @@ class MainActivity : Activity() {
                 midiPartPreviewPlayer = player; playing = button; button.setText(R.string.midi_loop_stop)
                 playingMode = mode
                 playingShift = octaveShift
-                player.playSelected(source, parts, octaveShift, loop, mode, onPosition = { position ->
+                val timeline = source.previewTimeline(loop, mode, seekPosition, wrapAfterSeek)
+                playingWrapRemaining = timeline.ranges.size > 1
+                rangeSlider.previewPlaying = true
+                val start = timeline.ranges.first().first
+                rangeSlider.setPlaybackPosition(start)
+                playbackTime.text = getString(R.string.midi_loop_current_time, MidiTimeRange.format(start))
+                val useVelocity = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
+                    .getBoolean(MIDI_VELOCITY_VOLUME, false)
+                player.playSelected(source, parts, octaveShift, loop, mode, useVelocity = useVelocity,
+                    seekPosition = seekPosition, wrapAfterSeek = wrapAfterSeek, onPosition = { position, wrapRemaining ->
                     if (midiPartPreviewPlayer === player) {
+                        playingWrapRemaining = wrapRemaining
                         rangeSlider.setPlaybackPosition(position)
                         // Tenths of a second for a stable, readable live time display.
                         val step = position / MidiTimeRange.STEP
@@ -1197,18 +1225,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun addMidiVelocityFadeInSetting(content: LinearLayout) {
+    private fun addMidiVelocityVolumeSetting(content: LinearLayout, onChanged: () -> Unit) {
         val settings = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
         val check = CheckBox(this).apply {
-            setText(R.string.midi_velocity_fade_in)
+            setText(R.string.midi_velocity_volume)
             textSize = 14f
-            isChecked = settings.getBoolean(MIDI_VELOCITY_FADE_IN, true)
+            isChecked = settings.getBoolean(MIDI_VELOCITY_VOLUME, false)
             setOnCheckedChangeListener { _, checked ->
-                settings.edit().putBoolean(MIDI_VELOCITY_FADE_IN, checked).apply()
+                settings.edit().putBoolean(MIDI_VELOCITY_VOLUME, checked).apply()
+                onChanged()
             }
         }
         add(content, check, 8)
-        add(content, label(getString(R.string.midi_velocity_fade_in_hint), 12f, color = muted), 2)
     }
 
     private fun midiChordPresenceDb(): Int = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
@@ -1416,9 +1444,16 @@ class MainActivity : Activity() {
         var boostDb = preferredBoostDb.coerceIn(MidiScore.MIN_BOOST_DB, MidiScore.MAX_BOOST_DB)
         val refreshChecks = mutableListOf<() -> Unit>()
         val previewButtons = mutableListOf<Button>()
+        val previewVelocityCheck = CheckBox(this).apply {
+            setText(R.string.midi_part_preview_velocity)
+            textSize = 14f
+            isChecked = true
+            setPadding(dp(14), 0, dp(14), 0)
+        }
         val boostColor = if (UiTheme.isDark(this)) Color.rgb(255, 100, 100) else Color.rgb(210, 40, 40)
         for ((index, part) in chosenSource.parts.withIndex()) {
-            val partCaption = getString(R.string.midi_part_caption, part.channel + 1, part.name, part.count)
+            val partCaption = getString(R.string.midi_part_caption, part.channel + 1, part.name, part.count,
+                part.velocityMean, part.velocityMedian, part.maxChord)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1466,7 +1501,6 @@ class MainActivity : Activity() {
                 text = partCaption
                 textSize = 14f
                 setTextColor(ink)
-                maxLines = 3
                 gravity = Gravity.CENTER_VERTICAL
             }
             row.addView(caption, LinearLayout.LayoutParams(0,
@@ -1525,7 +1559,7 @@ class MainActivity : Activity() {
                     midiPartPreviewPlayer = player
                     playButton.text = "■"
                     playButton.isSelected = true
-                    player.play(chosenSource, part.id) { error ->
+                    player.play(chosenSource, part.id, previewVelocityCheck.isChecked) { error ->
                         runOnUiThread {
                             if (midiPartPreviewPlayer === player) {
                                 midiPartPreviewPlayer = null
@@ -1540,12 +1574,22 @@ class MainActivity : Activity() {
             }
             list.addView(row)
         }
+        previewVelocityCheck.setOnCheckedChangeListener { _, _ ->
+            // Restart the currently auditioned part with the new native MIDI velocities.
+            val current = previewButtons.firstOrNull { it.isSelected }
+            if (current != null && midiPartPreviewPlayer != null) {
+                stopMidiPartPreview()
+                current.text = "▶"
+                current.isSelected = false
+                current.performClick()
+            }
+        }
         val scroll = ScrollView(this).apply {
             isFillViewport = false
             addView(list)
         }
-        val maxListHeight = minOf(dp(492),
-            ((resources.displayMetrics.heightPixels * 0.672f).toInt() - dp(64)).coerceAtLeast(dp(96)),
+        val maxListHeight = minOf(dp(444),
+            ((resources.displayMetrics.heightPixels * 0.672f).toInt() - dp(112)).coerceAtLeast(dp(96)),
             dp(10 + chosenSource.parts.size * 72))
         val boostValue = label("+$boostDb dB", 14f, true, boostColor).apply {
             gravity = Gravity.END
@@ -1587,6 +1631,8 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(boostControls, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(previewVelocityCheck, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(scroll, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight))
@@ -1651,7 +1697,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
             addOutlinedSpinner(this, octaveSpinner)
-            addMidiVelocityFadeInSetting(this)
+            addMidiVelocityVolumeSetting(this) { controls.onVelocityChanged() }
             addMidiChordPresenceSetting(this)
             addView(controls.view)
         }
@@ -1878,8 +1924,8 @@ class MainActivity : Activity() {
                 midiPlan = selectedMidi,
                 cpuAffinityMode = if (cpuAffinityCheck.isChecked)
                     DspCpuAffinity.Mode.BIG else DspCpuAffinity.Mode.AUTO,
-                midiVelocityFadeInEnabled = selectedMidi != null &&
-                    getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).getBoolean(MIDI_VELOCITY_FADE_IN, true),
+                midiVelocityVolumeEnabled = selectedMidi != null &&
+                    getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).getBoolean(MIDI_VELOCITY_VOLUME, false),
                 shortGapLegatoEnabled = shortGapLegatoCheck.isChecked,
                 midiChordPresenceDb = midiChordPresenceDb())
             // Only PC start actions can persist the destination; edits alone and

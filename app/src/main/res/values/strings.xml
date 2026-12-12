@@ -46,7 +46,7 @@
     <string name="midi_library_open_error">MIDIファイルを開けませんでした</string>
     <string name="midi_library_subtitle">Download又はMusicフォルダ内のMIDIファイル一覧</string>
     <string name="midi_library_settings_notice">この一覧のMIDIファイルごとの設定は自動保存されます。Download・Musicフォルダ内の一覧に存在しないMIDIの設定は自動削除されます（検索による絞り込みは対象外）。</string>
-    <string name="midi_part_polyphony_notice">※同時発音数が増えるほど声が重なり、速く話すと音階や言葉が聞き取りにくくなります。</string>
+    <string name="midi_part_polyphony_notice">同時発音数が増えるほど音階や言葉が聞き取りにくくなります。（）内の平均と中央はベロシティの値です。</string>
     <string name="midi_octave_loop_next">詳細設定へ</string>
     <string name="midi_loop_previous_bar">%1$sを0.1秒戻す</string>
     <string name="midi_loop_next_bar">%1$sを0.1秒進める</string>
@@ -60,8 +60,8 @@
     <string name="midi_loop_preview_b">▶ B</string>
     <string name="midi_loop_stop">■ 停止</string>
     <string name="midi_loop_invalid">AとBを再生時間の範囲内で指定してください。</string>
-    <string name="midi_velocity_fade_in">ベロシティに応じたフェードイン</string>
-    <string name="midi_velocity_fade_in_hint">ベロシティが高い音符ほど素早く、低い音符ほど緩やかに発音します。音量には反映しません。</string>
+    <string name="midi_velocity_volume">ベロシティを音量に反映</string>
+    <string name="midi_velocity_volume_hint">ベロシティが高い音符ほど大きく、低い音符ほど小さくなります。OFFではベロシティによる音量差はありません。</string>
     <string name="midi_chord_presence_amount">和音時の高域補正：+%1$d dB</string>
     <string name="midi_chord_presence_hint">和音の高域を持ち上げることで明瞭さが増しますが、高域ノイズも目立ちやすくなります。0dBで無効、単音には適用しません。</string>
     <string name="midi_part_boost_amount">ブースト指定されたパートの増幅量</string>
@@ -142,6 +142,7 @@
     <string name="monitor_dsp">DSP 平均 / 最大 / RTF（直近5秒）: {0}</string>
     <string name="monitor_overrun">20ms超過（直近5秒）: {0}回 / 最大連続 {1}回</string>
     <string name="monitor_overrun_max">20ms超過（最大記録）: {0}回/5秒 / 最大連続 {1}回</string>
-    <string name="midi_part_caption">Ch%1$d  %2$s  (%3$d音)</string>
+    <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d音・%6$d和音・平均%4$.1f / 中央%5$.1f）</string>
+    <string name="midi_part_preview_velocity">試聴時にベロシティを音量に反映</string>
     <string name="midi_part_preview_desc">%1$s を試聴・停止</string>
 </resources>

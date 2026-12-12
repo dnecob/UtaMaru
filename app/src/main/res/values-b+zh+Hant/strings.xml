@@ -306,7 +306,7 @@
     <string name="midi_library_open_error">無法開啟 MIDI 檔案</string>
     <string name="midi_library_subtitle">Download 或 Music 資料夾內的 MIDI 檔案清單</string>
     <string name="midi_library_settings_notice">此清單中的 MIDI 檔案設定會個別自動儲存。不在 Download 或 Music 資料夾清單中的 MIDI 設定會自動刪除（搜尋篩選不受影響）。</string>
-    <string name="midi_part_polyphony_notice">※同時發音數越多，聲音重疊越多，快速說話時音高和字詞會較難辨識。</string>
+    <string name="midi_part_polyphony_notice">同時發音數越多，音高和字詞越難辨識。括號內的平均值和中位數為力度值。</string>
     <string name="midi_octave_loop_next">前往詳細設定</string>
     <string name="midi_loop_previous_bar">%1$s 往前 0.1 秒</string>
     <string name="midi_loop_next_bar">%1$s 往後 0.1 秒</string>
@@ -320,8 +320,8 @@
     <string name="midi_loop_preview_b">▶ B</string>
     <string name="midi_loop_stop">■ 停止</string>
     <string name="midi_loop_invalid">請在播放時間範圍內設定 A 和 B。</string>
-    <string name="midi_velocity_fade_in">依力度調整淡入時間</string>
-    <string name="midi_velocity_fade_in_hint">音符力度越高，起音越快；力度越低，起音越慢。不影響音量。</string>
+    <string name="midi_velocity_volume">將力度反映至音量</string>
+    <string name="midi_velocity_volume_hint">音符力度越高，音量越大；力度越低，音量越小。關閉時，力度不影響音量。</string>
     <string name="midi_chord_presence_amount">和弦高頻補償：+%1$d dB</string>
     <string name="midi_chord_presence_hint">提升和弦的高頻可增加清晰度，但也可能使高頻雜訊更加明顯。0 dB 為停用，不影響單音。</string>
     <string name="midi_part_boost_amount">指定增強聲部的增益</string>
@@ -405,7 +405,8 @@
     <string name="monitor_dsp">DSP 平均／最大／RTF（最近 5 秒）：{0}</string>
     <string name="monitor_overrun">超過 20 ms（最近 5 秒）：{0} 次／最長連續 {1} 次</string>
     <string name="monitor_overrun_max">超過 20 ms（最高紀錄）：{0} 次／5 秒，最長連續 {1} 次</string>
-    <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d 音）</string>
+    <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d 音・%6$d 和弦・平均 %4$.1f / 中位數 %5$.1f）</string>
+    <string name="midi_part_preview_velocity">試聽時將力度反映至音量</string>
     <string name="midi_part_preview_desc">試聽／停止 %1$s</string>
     <string name="score_tempo_suffix_invalid">請在末尾的@之後輸入10～200的BPM（例如：@80.1）。</string>
 </resources>

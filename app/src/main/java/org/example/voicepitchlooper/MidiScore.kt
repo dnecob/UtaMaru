@@ -11,16 +11,23 @@ data class MidiLoop(val a: Long, val b: Long)
 enum class MidiPreview { A, B }
 
 /** Parsed SMF parts are indexed by track AND channel (format 0 also supports part selection). */
-data class MidiPart(val id: Int, val track: Int, val channel: Int, val name: String, val count: Int) {
-    val caption: String get() = "Ch${channel + 1}  $name  (${count}音)"
+data class MidiPart(
+    val id: Int, val track: Int, val channel: Int, val name: String, val count: Int,
+    val velocityMean: Double, val velocityMedian: Double, val maxChord: Int
+) {
+    val caption: String get() = "Ch${channel + 1}  $name  (${count}音・${maxChord}和音)"
 }
 
 /** Precompiled, actually playable notes. For HOLD_LAST the end time already includes filled gaps. */
+data class MidiVelocityChange(val offsetSample: Long, val velocity: Int)
+
 data class MidiPlaybackNote(
     val id: Int, val pitch: Int, val startSample: Long, val endSample: Long,
     val partGain: Double = 1.0,
-    // Velocity controls only attack duration, in the original 24kHz MIDI clock.
-    val velocityFadeInSamples: Long = 240L
+    // Original Note On velocity; zero is a Note Off, never a playable note.
+    val velocity: Int = 127,
+    // Gain-only changes inside one continuous synthesis voice, relative to startSample.
+    val velocityChanges: List<MidiVelocityChange> = emptyList()
 ) {
     val hz: Double get() = 440.0 * 2.0.pow((pitch - 69) / 12.0)
     val label: String get() {
@@ -59,23 +66,25 @@ class MidiScore private constructor(
     private data class Event(val tick: Long, val index: Int, val on: Boolean)
     private data class Interval(
         var id: Int, val pitch: Int, val start: Long, var end: Long,
-        var writtenEnd: Long, var velocity: Int, var partGain: Double
+        var writtenEnd: Long, var velocity: Int, var partGain: Double,
+        var velocityPoints: List<Pair<Long, Int>> = emptyList()
     )
 
-    /** One synthesis voice per pitch across selected parts. Merge strictly overlapping
-     * intervals in original ticks, including overlaps created by HOLD_LAST. Adjacent
-     * notes remain separate so repeated attacks are preserved. A connected overlap
-     * group uses the maximum velocity and boost independently for its whole duration.
-     * The original note list (including all previews) is never modified. */
+    /** Keep one voice for each connected strict overlap group, but calculate
+     * the maximum velocity of only the notes active at each tick. Adjacent
+     * non-overlapping notes still reattack. Part boost retains its existing
+     * group-wide maximum; previews continue to use the original MIDI notes. */
     private fun mergeOverlappingPitches(intervals: List<Interval>): List<Interval> {
         val lastByPitch = HashMap<Int, Interval>()
         val merged = ArrayList<Interval>(intervals.size)
+        val groupMembers = java.util.IdentityHashMap<Interval, MutableList<Interval>>()
         for (note in intervals.sortedWith(compareBy<Interval> { it.start }.thenBy { it.id })) {
             val last = lastByPitch[note.pitch]
             if (last != null && note.start < last.end) {
+                val group = groupMembers.getOrPut(last) { arrayListOf(last.copy()) }
+                group.add(note)
                 last.end = maxOf(last.end, note.end)
                 last.writtenEnd = maxOf(last.writtenEnd, note.writtenEnd)
-                last.velocity = maxOf(last.velocity, note.velocity)
                 last.partGain = maxOf(last.partGain, note.partGain)
                 last.id = minOf(last.id, note.id)
             } else {
@@ -84,7 +93,28 @@ class MidiScore private constructor(
                 merged.add(group)
             }
         }
-        // Preserve the old note/edge ordering for non-overlapping material.
+        data class VelocityEdge(val tick: Long, val velocity: Int, val delta: Int)
+        for ((group, notes) in groupMembers) {
+            val edges = notes.flatMap { listOf(VelocityEdge(it.start, it.velocity, 1),
+                VelocityEdge(it.end, it.velocity, -1)) }.sortedBy { it.tick }
+            val active = java.util.TreeMap<Int, Int>()
+            val points = ArrayList<Pair<Long, Int>>()
+            var i = 0
+            while (i < edges.size) {
+                val tick = edges[i].tick
+                while (i < edges.size && edges[i].tick == tick) {
+                    val e = edges[i++]
+                    val count = (active[e.velocity] ?: 0) + e.delta
+                    if (count == 0) active.remove(e.velocity) else active[e.velocity] = count
+                }
+                if (active.isNotEmpty()) {
+                    val velocity = active.lastKey()
+                    if (points.lastOrNull()?.second != velocity) points.add(tick to velocity)
+                }
+            }
+            group.velocity = points.first().second
+            group.velocityPoints = points.drop(1)
+        }
         return merged.sortedBy { it.id }
     }
 
@@ -176,7 +206,7 @@ class MidiScore private constructor(
         val merged = mergeOverlappingPitches(intervals)
 
         // Global tempo map, including non-selected tracks, resolved off the audio thread.
-        val ticks = (merged.flatMap { listOf(it.start, it.end, it.writtenEnd) } + lastTick).distinct().sorted()
+        val ticks = (merged.flatMap { listOf(it.start, it.end, it.writtenEnd) + it.velocityPoints.map { point -> point.first } } + lastTick).distinct().sorted()
         val timeAtTick = HashMap<Long, Long>(ticks.size)
         val changes = tempoChanges.sortedWith(compareBy<Tempo> { it.tick }.thenBy { it.ordinal })
         var changeIndex = 0
@@ -204,10 +234,20 @@ class MidiScore private constructor(
                 require(pitch in 0..127) {
                     "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください"
                 }
-                // Cap against the merged written duration, not the HOLD_LAST extension.
-                val writtenLength = timeAtTick.getValue(it.writtenEnd) - begin
-                val attack = velocityAttackSamples(it.velocity, writtenLength)
-                MidiPlaybackNote(index, pitch, begin, end, it.partGain, attack)
+                // Several ticks can round to one PCM sample. Last change at that
+                // sample wins; a change at the exclusive end has no audible duration.
+                val points = linkedMapOf(0L to it.velocity)
+                for ((tick, velocity) in it.velocityPoints) {
+                    val offset = timeAtTick.getValue(tick) - begin
+                    if (offset < end - begin) points[offset] = velocity
+                }
+                var previous = points.getValue(0L)
+                val changes = ArrayList<MidiVelocityChange>()
+                for ((offset, velocity) in points) if (offset > 0 && velocity != previous) {
+                    changes.add(MidiVelocityChange(offset, velocity))
+                    previous = velocity
+                }
+                MidiPlaybackNote(index, pitch, begin, end, it.partGain, points.getValue(0L), changes)
             }
         }
         require(mapped.isNotEmpty()) { "長さのあるMIDI音符がありません" }
@@ -216,8 +256,14 @@ class MidiScore private constructor(
         val clipped = mapped.mapNotNull { n ->
             val begin = maxOf(n.startSample, range.first)
             val end = minOf(n.endSample, range.second)
-            if (end > begin) n.copy(startSample = begin - range.first,
-                endSample = end - range.first) else null
+            if (end > begin) {
+                val offset = begin - n.startSample
+                val velocity = n.velocityChanges.lastOrNull { it.offsetSample <= offset }?.velocity ?: n.velocity
+                val changes = n.velocityChanges.filter { it.offsetSample > offset && it.offsetSample < end - n.startSample }
+                    .map { it.copy(offsetSample = it.offsetSample - offset) }
+                n.copy(startSample = begin - range.first, endSample = end - range.first,
+                    velocity = velocity, velocityChanges = changes)
+            } else null
         }
         // Clip in original MIDI coordinates first: saved A/B positions and native
         // previews always refer to written time. Only the live SKIP plan removes
@@ -326,9 +372,14 @@ class MidiScore private constructor(
     }
 
     /** Both the SMF renderer and the UI use this same original-time mapping. */
-    internal fun previewTimeline(loop: MidiLoop?, preview: MidiPreview): MidiPreviewTimeline {
+    internal fun previewTimeline(loop: MidiLoop?, preview: MidiPreview,
+                                 seekPosition: Long? = null, wrapAfterSeek: Boolean = true): MidiPreviewTimeline {
         val (a, b) = sampleRange(loop)
-        val ranges = when (preview) {
+        val start = seekPosition?.coerceIn(a, b - minOf(24L, b - a))
+        val ranges = if (start != null) {
+            if (preview == MidiPreview.B && wrapAfterSeek) listOf(start to b, a to b)
+            else listOf(start to b)
+        } else when (preview) {
             // Audition only the selected A/B interval. B auditions the seam once,
             // then plays one complete A-to-B pass without entering the rest of the song.
             MidiPreview.A -> listOf(a to b)
@@ -340,10 +391,13 @@ class MidiScore private constructor(
     /** Selected-only preview, rendered as a fresh SMF on a millisecond time grid.
      * Clip notes at every preview boundary, including notes already sounding at A.
      * Program changes are retained per part; no volume/expression automation.
+     * Fixed-velocity audition uses 100, just like the solo preview.
      */
-    fun prepareSelectedNativeMidi(selected: Set<Int>, shift: Int, loop: MidiLoop?, preview: MidiPreview): ByteArray {
+    fun prepareSelectedNativeMidi(selected: Set<Int>, shift: Int, loop: MidiLoop?, preview: MidiPreview,
+                                  useVelocity: Boolean = true, seekPosition: Long? = null,
+                                  wrapAfterSeek: Boolean = true): ByteArray {
         require(selected.isNotEmpty() && selected.all { id -> parts.any { it.id == id && it.channel != 9 } })
-        val ranges = previewTimeline(loop, preview).ranges
+        val ranges = previewTimeline(loop, preview, seekPosition, wrapAfterSeek).ranges
         val notes = rawNotes.filter { it.partId in selected && it.end > it.start }
         val selectedParts = parts.filter { it.id in selected }
         val selectedPrograms = programs.filter { pr -> selectedParts.any { it.track == pr.track && it.channel == pr.channel } }
@@ -378,7 +432,8 @@ class MidiScore private constructor(
                     require(pitch in 0..127) { "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください" }
                     val on = ms(base + start - from); val off = ms(base + end - from)
                     if (off <= on) continue
-                    messages.add(Msg(on, 2, byteArrayOf((0x90 or ch).toByte(), pitch.toByte(), 100)))
+                    val velocity = if (useVelocity) n.velocity else 100
+                    messages.add(Msg(on, 2, byteArrayOf((0x90 or ch).toByte(), pitch.toByte(), velocity.toByte())))
                     messages.add(Msg(off, 0, byteArrayOf((0x80 or ch).toByte(), pitch.toByte(), 0)))
                 }
                 base += to - from
@@ -421,17 +476,18 @@ class MidiScore private constructor(
         return selectedNotes.mapIndexedNotNull { i, note ->
             val start = timeAtTick.getValue(note.start) - leadingSamples
             val end = timeAtTick.getValue(note.end) - leadingSamples
-            if (end > start) MidiPlaybackNote(i, note.pitch, start, end) else null
+            if (end > start) MidiPlaybackNote(i, note.pitch, start, end, velocity = note.velocity) else null
         }.sortedBy { it.startSample }
     }
 
     /** Native Android MIDI audition: preserve the selected track/channel's program
      * changes, sustain, pitch bends and percussion channel. Ignore MIDI volume,
-     * expression and note-on velocity; use the same velocity for all notes.
+     * expression automation; preserve original note-on velocity unless disabled
+     * for audition only (then use the legacy fixed velocity of 100).
      * Shift its first actual Note On to tick zero; tempo changes remain aligned.
      * Unsupported vendor banks/SysEx are deliberately not forwarded: use GM sounds.
      */
-    fun preparePartNativeMidi(partId: Int): ByteArray {
+    fun preparePartNativeMidi(partId: Int, useVelocity: Boolean = true): ByteArray {
         val part = parts.firstOrNull { it.id == partId }
             ?: throw IllegalArgumentException("MIDIパートが見つかりません")
         val firstTick = rawNotes.asSequence().filter { it.partId == partId && it.end > it.start }
@@ -488,8 +544,8 @@ class MidiScore private constructor(
                                 else byteArrayOf(status.toByte(), a.toByte(), b.toByte())
                             // Force standard GM bank 0 instead of vendor-specific GS/XG banks.
                             if (command == 0xb0 && a in listOf(0, 32)) bytes[2] = 0
-                            // Velocity zero is Note Off, not a quiet Note On.
-                            if (command == 0x90 && b > 0) bytes[2] = 100.toByte()
+                            // A zero-velocity Note On is a Note Off, even in fixed-velocity mode.
+                            if (!useVelocity && command == 0x90 && b > 0) bytes[2] = 100.toByte()
                             if (command == 0x80) bytes[2] = 0
                             val isNote = command == 0x90 || command == 0x80
                             if (tick >= firstTick || !isNote) {
@@ -568,9 +624,30 @@ class MidiScore private constructor(
         private const val MAX_FILE_BYTES = 8 * 1024 * 1024
         private const val MAX_NOTES = 100_000
 
-        internal fun velocityAttackSamples(velocity: Int, noteLength: Long): Long {
-            val requested = (240.0 + (127 - velocity.coerceIn(1, 127)) * 1680.0 / 126.0).roundToLong()
-            return minOf(requested, noteLength / 2).coerceAtLeast(1L)
+        /** Maximum simultaneous distinct pitches in the original part.
+         * Evaluate only after all edges at a tick, so adjacent notes never overlap. */
+        private fun maxChord(notes: List<StampedNote>): Int {
+            data class PitchEdge(val tick: Long, val pitch: Int, val delta: Int)
+            val edges = ArrayList<PitchEdge>(notes.size * 2)
+            for (note in notes) {
+                if (note.end <= note.start) continue
+                edges.add(PitchEdge(note.start, note.pitch, 1))
+                edges.add(PitchEdge(note.end, note.pitch, -1))
+            }
+            edges.sortBy { it.tick }
+            val active = HashMap<Int, Int>()
+            var peak = 0
+            var i = 0
+            while (i < edges.size) {
+                val tick = edges[i].tick
+                while (i < edges.size && edges[i].tick == tick) {
+                    val edge = edges[i++]
+                    val count = (active[edge.pitch] ?: 0) + edge.delta
+                    if (count == 0) active.remove(edge.pitch) else active[edge.pitch] = count
+                }
+                peak = maxOf(peak, active.size)
+            }
+            return peak
         }
 
         fun parse(bytes: ByteArray): MidiScore {
@@ -668,7 +745,12 @@ class MidiScore private constructor(
                 val id = parts.size
                 val label = names[key.first]?.ifBlank { "パート${key.first + 1}" }
                     ?: "パート${key.first + 1}"
-                parts.add(MidiPart(id, key.first, key.second, label, list.size))
+                // Statistics describe the original notes, before selection, HOLD or merging.
+                val velocities = list.map { it.velocity }.sorted()
+                val mean = velocities.average()
+                val median = (velocities[(velocities.size - 1) / 2] +
+                    velocities[velocities.size / 2]) / 2.0
+                parts.add(MidiPart(id, key.first, key.second, label, list.size, mean, median, maxChord(list)))
                 for (n in list) notes.add(RawNote(id, n.pitch, n.start, n.end, n.velocity))
             }
             require(parts.isNotEmpty()) { "音符が含まれていないMIDIです" }
