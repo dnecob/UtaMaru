@@ -31,8 +31,8 @@ MIDIを利用した音声出力で音数が多くなった時に音質が急激�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v1.0.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.0/UtaMaru_v1.0.0.apk)<br>
-💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.0.0/WindowsReceiver_Win64.zip)
+📲[UtaMaru_v1.0.1.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.1/UtaMaru_v1.0.1.apk)<br>
+💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.0.1/WindowsReceiver_Win64.zip)
 
 .apkがAndroidアプリのインストーラー<br>
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合にのみ必要なWindows用のツールです。<br>
