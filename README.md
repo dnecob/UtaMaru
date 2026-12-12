@@ -1,18 +1,21 @@
-# 唄まる -UtaMaru- v0.9.1 2026.12/6
+# 唄まる -UtaMaru- v1.0.0 2026.12/11
 
 ### Supported Languages 🇯🇵 🇹🇼 🇭🇰 🇬🇧 🇺🇲 🇦🇺
 The app itself supports Japanese, Traditional Chinese, and English.<br>
 You can select your preferred language manually or use Auto to follow your device's language settings.<br>
 Development is focused on improving audio quality and stability.
 
-[![参考動画](https://img.youtube.com/vi/xjpwYIIRAnU/hqdefault.jpg)](https://youtube.com/shorts/xjpwYIIRAnU)<br>
+[![参考動画](https://img.youtube.com/vi/CMSrB6LopRk/mqdefault.jpg)](https://youtube.com/shorts/CMSrB6LopRk) [![参考動画](https://img.youtube.com/vi/lO9KqTh2F30/mqdefault.jpg)](https://youtube.com/shorts/lO9KqTh2F30)<br>
 YouTube(Shorts)
 
 🎵Androidスマホへのマイク入力音声を楽譜の音程へリアルタイムで変換・出力。<br>
 　普通に喋っているだけで歌っている様になるボイチェンアプリです。
+
+🎶ボイスチェンジャーではMIDIの譜面も利用可能で、和音出力にも対応。<br>
+　五線譜編集モードでは鼻歌による楽譜作成。<br>
+　トレーニングモードでは音声入力の音程検知による採点機能搭載。
  
-🎶WindowsPC用USB/Wi-Fiマイクとしての利用も可能。<br>
-　鼻歌や口笛などで楽譜を作成することも可能です。
+WindowsPC用USB/Wi-Fiマイクとしての利用も可能。
 
 👇️楽譜画像やMIDIから唄まる用の楽譜に変換する方法も最下部に載せてあります👇️
 
@@ -23,13 +26,15 @@ YouTube(Shorts)
 Wi-FiマイクとしてPCに接続する場合を除き、ネットアクセスもしません。
 
 ⚠現在、音質・安定性の改善を優先して開発中です。⚠<br>
-五線譜編集に入力音声のピッチを検出・判定・評価するタイプの音ゲーモードを追加予定
+スマホの状態により出力音声にノイズが乗りやすくなるのと<br>
+MIDIを利用した音声出力で音数が多くなった時に音質が急激に落ちるのを何とかしたい
 
 ## ダウンロード Download
 
-📲[UtaMaru_v0.9.1.apk](https://github.com/dnecob/UtaMaru/releases/download/v0.9.1/UtaMaru_v0.9.1.apk)<br>
-💻️[WindowsReceiver.zip](https://github.com/dnecob/UtaMaru/releases/download/v0.8.11.0/WindowsReceiver.zip)
+📲[UtaMaru_v1.0.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.0/UtaMaru_v1.0.0.apk)<br>
+💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.0.0/WindowsReceiver_Win64.zip)
 
+.apkがAndroidアプリのインストーラー<br>
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合にのみ必要なWindows用のツールです。<br>
 WindowsReceiver is only required if you want to use your smartphone as a microphone for your Windows PC.
 
