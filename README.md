@@ -31,7 +31,7 @@ MIDIを利用した音声出力で音数が多くなった時に音質が急激�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v1.0.1.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.2/UtaMaru_v1.0.2.apk)<br>
+📲[UtaMaru_v1.0.2.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.2/UtaMaru_v1.0.2.apk)<br>
 💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.0.2/WindowsReceiver_Win64.zip)
 
 .apkがAndroidアプリのインストーラー<br>
