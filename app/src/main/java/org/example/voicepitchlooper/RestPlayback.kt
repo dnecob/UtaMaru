@@ -53,8 +53,7 @@ object RestPlaybackPlan {
  */
 class RestOutputMixer(
     private val delaySamples: Int = 8192,
-    private val matchImprovedLevel: Boolean = false,
-    private val uncappedChordGain: Boolean = false
+    private val matchImprovedLevel: Boolean = false
 ) {
     enum class Selection { SHIFTED, RAW, SILENCE }
 
@@ -70,8 +69,6 @@ class RestOutputMixer(
     // A conservative gain ceiling avoids amplifying faint artifacts/noise without bound.
     private var levelGain = 1.0
     private var levelGoal = 1.0
-    // Only the MIDI path opts into a short, fast recovery after polyphony changes.
-    private var chordRecoverySamples = 0
 
     init { require(delaySamples in 1 until ring.size) }
 
@@ -87,25 +84,16 @@ class RestOutputMixer(
     }
 
     internal fun mix(shifted: DoubleArray, input: ShortArray, count: Int, selection: Selection,
-                     voiceDetected: Boolean = false, levelReference: DoubleArray? = null,
-                     chordCountChanged: Boolean = false) {
-        require(count in 0..shifted.size && count <= input.size &&
-            (levelReference == null || count <= levelReference.size))
+                     voiceDetected: Boolean = false) {
+        require(count in 0..shifted.size && count <= input.size)
         mixSamples(input, count, selection, voiceDetected, { shifted[it] },
-            { levelReference?.get(it) ?: shifted[it] }, chordCountChanged) { i, value -> shifted[i] = value }
+            { shifted[it] }) { i, value -> shifted[i] = value }
     }
 
     private inline fun mixSamples(input: ShortArray, count: Int, selection: Selection,
                                   voiceDetected: Boolean, read: (Int) -> Double,
-                                  readReference: (Int) -> Double, chordCountChanged: Boolean = false,
+                                  readReference: (Int) -> Double,
                                   write: (Int, Double) -> Unit) {
-        if (uncappedChordGain && chordCountChanged && selection == Selection.SHIFTED) {
-            chordRecoverySamples = 5760 // 120ms at 48kHz, including note attacks.
-        } else if (selection != Selection.SHIFTED) {
-            chordRecoverySamples = 0
-        }
-        val fastRecovery = uncappedChordGain && chordRecoverySamples > 0
-        chordRecoverySamples = (chordRecoverySamples - count).coerceAtLeast(0)
         val wantShifted = if (selection == Selection.SHIFTED) 1.0 else 0.0
         val wantRaw = if (selection == Selection.RAW) 1.0 else 0.0
         if (delayedFrame.size < count) delayedFrame = ShortArray(count)
@@ -134,29 +122,16 @@ class RestOutputMixer(
             val dryRms = sqrt(drySquare / count)
             // Skip quiet/no-pitch frames instead of boosting noise or silent PSOLA gaps.
             if (dryRms > 260.0 && wetRms > 130.0) {
-                // Keep the existing safe, conservative normal-PSOLA matcher.
-                // CEG is an explicitly uncapped experiment: only Int16 saturation
-                // remains, so it can reach the dry voice level even when >4x gain
-                // would have been required. No manual OutputBoostProcessor call.
-                val desired = if (uncappedChordGain) {
-                    (dryRms / wetRms).coerceAtLeast(1.0)
-                } else {
-                    val peakCeiling = if (wetPeak > 0) 31000.0 / wetPeak else 4.0
-                    (dryRms / wetRms).coerceIn(0.75, min(4.0, maxOf(0.75, peakCeiling)))
-                }
-                // Smooth over multiple 20ms frames: quick enough for a phrase, not pumping per sample.
-                // Do not carry a quiet solo note's gain into a louder chord, or
-                // the reverse. Leave ordinary phrase tracking unchanged.
-                val follow = if (fastRecovery) {
-                    if (desired < levelGoal) 1.0 else 0.65
-                } else if (desired > levelGoal) 0.18 else 0.12
+                // The conservative single-note matcher is unchanged.
+                val peakCeiling = if (wetPeak > 0) 31000.0 / wetPeak else 4.0
+                val desired = (dryRms / wetRms).coerceIn(0.75, min(4.0, maxOf(0.75, peakCeiling)))
+                val follow = if (desired > levelGoal) 0.18 else 0.12
                 levelGoal += (desired - levelGoal) * follow
             }
         }
-        val gainFollow = if (fastRecovery) 0.012 else 0.002
         for (i in 0 until count) {
             // Sample-level smoothing avoids a step when the 20ms RMS estimate changes.
-            levelGain += (levelGoal - levelGain) * gainFollow
+            if (matchImprovedLevel) levelGain += (levelGoal - levelGain) * 0.002
             shiftedGain += (wantShifted - shiftedGain) * 0.004
             rawGain += (wantRaw - rawGain) * 0.004
             val wet = read(i) * (if (matchImprovedLevel) levelGain else 1.0)

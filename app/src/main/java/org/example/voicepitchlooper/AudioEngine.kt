@@ -59,7 +59,7 @@ class AudioEngine(
 
     @Volatile private var running = false
     @Volatile private var outputBoostDb = 0
-    @Volatile private var scoreHighPassPercent = 0
+    @Volatile private var scoreHighPassPercent = 50
 
     /** Common score-relative high-pass; 0% is OFF, 5..90% in 5% steps. */
     fun setScoreHighPassPercent(value: Int) {
@@ -279,12 +279,10 @@ class AudioEngine(
                 midiPlan == null)
                 NaturalVoiceBypass(dryLevel = if (voiceEngine == VoiceEngine.STANDARD) 0.82 else 0.90)
                 else null
-            // Preserve delayed-dry RMS matching for single-note and MIDI output.
+            // Keep single-note RMS matching; MIDI uses the raw chord balance.
             val restMixer = if (voiceMode && !directMic) RestOutputMixer(
                 delaySamples = if (native24 != null) PitchEngine24Native.OUTPUT_DELAY_48K else 8192,
-                // MIDI uses fixed per-part balance. Overall matching is shared by all voices.
-                matchImprovedLevel = midiPlan != null || voiceEngine != VoiceEngine.STANDARD,
-                uncappedChordGain = midiPlan != null) else null
+                matchImprovedLevel = midiPlan == null && voiceEngine != VoiceEngine.STANDARD) else null
             val heldNotes = if (voiceMode && !directMic && restMode == RestPlaybackMode.HOLD_LAST)
                 RestPlaybackPlan.holdLast(notes) else notes
             // Rest-skipping applies only to live pitch conversion, not score
@@ -546,7 +544,7 @@ class AudioEngine(
                 } else if (voiceMode) {
                     // Reuse the RMS already calculated for the pause/noise
                     // gate; only scan here when both options are disabled.
-                    val rms = if (gate != null || pauseScoreClock) inputRms else {
+                    val rms = if (midiWide != null) 0.0 else if (gate != null || pauseScoreClock) inputRms else {
                         var sumSquares = 0.0
                         for (i in 0 until count) {
                             val v = captured[i].toDouble() / 32768.0
@@ -555,8 +553,7 @@ class AudioEngine(
                         kotlin.math.sqrt(sumSquares / count)
                     }
                     voiceDetected = trackedPitch != null && rms >= 0.008
-                    if (midiWide != null) gate?.process(midiWide, count, voiceDetected = gateVoice,
-                        levelReference = midiBank?.levelReference)
+                    if (midiWide != null) gate?.process(midiWide, count, voiceDetected = gateVoice)
                     else gate?.process(output, count, voiceDetected = gateVoice)
                     // Preserve the old stricter pitch-qualified detection for
                     // dry/wet volume matching; do not pump up unpitched noise.
@@ -572,10 +569,8 @@ class AudioEngine(
                         restMode == RestPlaybackMode.RAW_VOICE -> RestOutputMixer.Selection.RAW
                         else -> RestOutputMixer.Selection.SILENCE
                     }
-                    // Preserve delayed dry/wet RMS reference. SHIFTED adds no dry audio.
-                    if (midiWide != null) restMixer!!.mix(midiWide, captured, count,
-                        restSelection, voiceDetected = voiceDetected, levelReference = midiBank?.levelReference,
-                        chordCountChanged = midiBank?.chordCountChanged == true)
+                    // Keep delayed RAW/SILENCE transitions; no MIDI RMS matching.
+                    if (midiWide != null) restMixer!!.mix(midiWide, captured, count, restSelection)
                     else restMixer!!.mix(output, captured, count,
                         restSelection, voiceDetected = voiceDetected)
                 }

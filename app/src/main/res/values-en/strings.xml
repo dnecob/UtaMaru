@@ -274,7 +274,7 @@
     <string name="ui_engine_signalsmith24">Signalsmith 24kHz</string>
     <string name="ui_engine_native_bypass">Not available for native 24kHz engines</string>
     <string name="score_hpf_title">Score-relative high-pass (all engines)</string>
-    <string name="score_hpf_desc">0% = OFF. Attenuates low-frequency noise relative to the score pitch, but a higher percentage can also thin out the voice. Adjustable during playback.</string>
+    <string name="score_hpf_desc">0% = OFF. Reduces low-frequency noise and popping noise, but a higher percentage can also thin out the voice. Adjustable during playback.</string>
     <string name="score_hpf_content_desc">Adjust high-pass percentage</string>
     <string name="score_hpf_off">Current: OFF (no low-cut)</string>
     <string name="score_hpf_value">Current: attenuate below %1$d%% of score pitch</string>

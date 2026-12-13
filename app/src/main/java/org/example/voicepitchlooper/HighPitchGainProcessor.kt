@@ -5,8 +5,8 @@ import kotlin.math.pow
 
 /**
  * Upward-pitch loudness compensation, independent of manual output boost.
- * For finite ratios above 1x, the ratio itself is the target gain in dB:
- * 2x -> +2 dB, 4x -> +4 dB, 15x and above -> +15 dB.
+ * For finite ratios above 1x, the ratio minus one is the target gain in dB:
+ * 2x -> +1 dB, 4x -> +3 dB, 15x and above -> +14 dB.
  * Ratios at or below 1x (or invalid ratios) receive no automatic boost.
  * Normal and MIDI voices share the same curve and existing gain envelope.
  */
@@ -18,7 +18,7 @@ internal class HighPitchGainProcessor(
         fun autoGain(pitchRatio: Double?): Double {
             val ratio = pitchRatio?.takeIf { it.isFinite() && it > 1.0 }
                 ?.coerceAtMost(15.0) ?: return 1.0
-            return 10.0.pow(ratio / 20.0)
+            return 10.0.pow((ratio - 1.0) / 20.0)
         }
 
         // Keep the MIDI entry point compatible; both paths use one formula.

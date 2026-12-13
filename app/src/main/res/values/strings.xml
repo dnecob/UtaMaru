@@ -16,7 +16,7 @@
     <string name="ui_engine_signalsmith24">Signalsmith 24kHz</string>
     <string name="ui_engine_native_bypass">24kHzネイティブエンジン対象外</string>
     <string name="score_hpf_title">楽譜音程連動ハイパス（全エンジン共通）</string>
-    <string name="score_hpf_desc">0%=OFF。楽譜音程に対して低域ノイズを減衰しますが、割合を大きくしすぎると声の厚みも薄くなります。再生中も調整可。</string>
+    <string name="score_hpf_desc">0%=OFF。低域ノイズやポップノイズを低減しますが、割合を大きくしすぎると声の厚みも薄くなります。再生中も調整可。</string>
     <string name="score_hpf_content_desc">ハイパスの割合を調整</string>
     <string name="score_hpf_off">現在：OFF（低域カットなし）</string>
     <string name="score_hpf_value">現在：楽譜音程の%1$d%%未満を減衰</string>
@@ -143,6 +143,6 @@
     <string name="monitor_overrun">20ms超過（直近5秒）: {0}回 / 最大連続 {1}回</string>
     <string name="monitor_overrun_max">20ms超過（最大記録）: {0}回/5秒 / 最大連続 {1}回</string>
     <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d音・%6$d和音・平均%4$.1f / 中央%5$.1f）</string>
-    <string name="midi_part_preview_velocity">試聴時にベロシティを音量に反映</string>
+    <string name="midi_part_preview_velocity">試聴時の音量にベロシティを反映</string>
     <string name="midi_part_preview_desc">%1$s を試聴・停止</string>
 </resources>

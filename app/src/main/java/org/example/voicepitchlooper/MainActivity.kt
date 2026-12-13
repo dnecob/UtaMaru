@@ -104,7 +104,7 @@ class MainActivity : Activity() {
     private var noiseGateThresholdPercent: Int = 100
     private lateinit var scoreHighPassLabel: TextView
     private lateinit var scoreHighPassSlider: SeekBar
-    private var scoreHighPassPercent: Int = 0
+    private var scoreHighPassPercent: Int = 50
     private companion object {
         const val AUDIO_PREFS = "utamaru_audio_settings"
         const val SAVED_PC_HOST = "pc_host"
@@ -205,7 +205,7 @@ class MainActivity : Activity() {
         } catch (_: IllegalArgumentException) { PitchRange.DEFAULT }
         noiseGateThresholdPercent = audioSettings.getInt(GATE_THRESHOLD_PERCENT, 100)
             .coerceIn(50, 300)
-        scoreHighPassPercent = audioSettings.getInt(SCORE_HIGH_PASS_PERCENT, 0)
+        scoreHighPassPercent = audioSettings.getInt(SCORE_HIGH_PASS_PERCENT, 50)
             .coerceIn(0, 90) / 5 * 5
         engine.setScoreHighPassPercent(scoreHighPassPercent)
         outputBoostDb = audioSettings.getInt("output_boost_db", 0)

@@ -274,7 +274,7 @@
     <string name="ui_engine_signalsmith24">Signalsmith 24kHz</string>
     <string name="ui_engine_native_bypass">24kHz 原生引擎不適用</string>
     <string name="score_hpf_title">樂譜音高連動高通濾波（所有引擎）</string>
-    <string name="score_hpf_desc">0%＝關閉。依樂譜音高衰減低頻噪音，但比例過高也會使人聲失去厚度。播放時可調整。</string>
+    <string name="score_hpf_desc">0%＝關閉。減少低頻噪音及爆音（Pop noise），但比例過高也會使人聲失去厚度。播放時可調整。</string>
     <string name="score_hpf_content_desc">調整高通濾波比例</string>
     <string name="score_hpf_off">目前：關閉（不削減低頻）</string>
     <string name="score_hpf_value">目前：衰減低於樂譜音高%1$d%%的頻率</string>

@@ -37,7 +37,7 @@ internal class MidiPitchBank(
         val estimate = count.toLong() * 1200L * 1024L + 8L * 1024L * 1024L
         require(estimate <= available) { "MIDIの同時発音数（${count}音）に対してメモリが不足しています。パートを減らしてください" }
     }
-    val shifters = Array(voiceCount) { PitchShifter(maxRatio, minRatio, coherence) }
+    val shifters = Array(voiceCount) { PitchShifter(maxRatio, minRatio, coherence, inverseMidiGrains = true) }
     // Single 48kHz source ring shared by all voices. Repair happens once, before
     // any voice reads the frame, and never overwrites samples read by any voice.
     private val source = if (enableShortGapLegato) FloatArray(65536) else null
@@ -107,7 +107,7 @@ internal class MidiPitchBank(
         private set
     var maxRequiredRatio = Double.NEGATIVE_INFINITY
         private set
-    // MIDI uses a convex dB curve reaching +10 dB at 15x.
+    // MIDI shares the ratio-minus-one dB curve (maximum +14 dB).
     // Each voice has its own gain envelope, so low voices are not overboosted
     // when another note in the same chord is shifted upward.
     private val voiceGainEnvelopes = Array(voiceCount) { OutputGainEnvelope() }
@@ -115,13 +115,12 @@ internal class MidiPitchBank(
     private val gainReleaseSilence = DoubleArray(960)
     private val wet = Array(voiceCount) { DoubleArray(960) }
     private val out = DoubleArray(960)
-    // Precompute note gains outside the audio loop. Keep both velocity and part
-    // gain out of the RMS reference; the ordinary mix remains unchanged.
+    // Precompute note gains outside the audio loop; no RMS reference is needed.
     private val velocityGains = DoubleArray(plan.notes.size) { i ->
         if (velocityVolumeEnabled) plan.notes[i].velocity.coerceIn(1, 127) / 127.0 else 1.0
     }
-    private val gainDeltas = DoubleArray(plan.notes.size) { i ->
-        plan.notes[i].partGain * velocityGains[i] - 1.0
+    private val noteGains = DoubleArray(plan.notes.size) { i ->
+        plan.notes[i].partGain * velocityGains[i]
     }
     // Compile changing velocity profiles once. OFF and unchanged notes keep
     // the original constant-gain path; no new PSOLA voice or note event.
@@ -171,16 +170,10 @@ internal class MidiPitchBank(
         }
         return currentVelocity[slot]
     }
-    val levelReference: DoubleArray? = if (plan.boostedParts.isNotEmpty() || hasVelocityAttenuation) DoubleArray(960) else null
     private val dry = DoubleArray(960)
-    // Unpitched consonants are still shared, not summed across voices. Match
-    // their strongest velocity-weighted contribution without changing the RMS reference.
-    private val dryDelta = if (hasVelocityAttenuation) DoubleArray(960) else null
-    private val dryDeltaFilter = if (hasVelocityAttenuation) ScoreHighPass(48_000.0) else null
-    // Chord-only presence lift. Separate states for the ordinary mix and
-    // boost increment keep the RMS reference and part boosts consistent.
+    // The previous reference and boost paths used identical linear filters.
+    // Combine their contributions before filtering, without changing note gains.
     private val chordPresence = ChordPresence(chordPresenceDb)
-    private val boostPresence = ChordPresence(chordPresenceDb)
 
     private var edgeIndex = 0
     private var previousPosition = -1L
@@ -190,10 +183,6 @@ internal class MidiPitchBank(
     // pause-on-silence or startup grace freezes score at a note-on event,
     // (clock - note.startSample) stays 0 and otherwise mutes the note forever.
     private val attackElapsed = LongArray(voiceCount)
-
-    // True if a rendered frame crossed a non-rest change in polyphony.
-    var chordCountChanged: Boolean = false
-        private set
 
     fun activeCount(): Int = playingNotes
     fun activeCaption(): String = buildString {
@@ -238,7 +227,6 @@ internal class MidiPitchBank(
                inputHz: Double?, minRatio: Double, maxRatio: Double,
                highPassPercent: Int, upcomingInputRms: Double = 0.0): DoubleArray {
         require(length in 0..960 && length <= input.size)
-        chordCountChanged = false
         out.fill(0.0, 0, length)
         if (source != null) {
             prepareSource(input, length, clock, advance, inputHz, upcomingInputRms)
@@ -247,11 +235,7 @@ internal class MidiPitchBank(
         var offset = 0
         while (offset < length) {
             val absolute = clock + if (advance) offset.toLong() else 0L
-            val beforeCount = playingNotes
             consume(absolute)
-            if (beforeCount > 0 && playingNotes > 0 && beforeCount != playingNotes) {
-                chordCountChanged = true
-            }
             val local = absolute % plan.lengthSamples
             // End exactly at the next note on/off, or song-loop boundary.
             val toNext = if (!advance) length - offset else {
@@ -307,7 +291,6 @@ internal class MidiPitchBank(
             for (i in 0 until segment) {
                 val samplePosition = if (advance) clock + offset + i.toLong() else clock
                 var value = 0.0
-                var boostExtra = 0.0
                 var effectiveVoices = 0.0
                 var strongestDry = 0.0
                 var strongestWeightedDry = 0.0
@@ -322,61 +305,37 @@ internal class MidiPitchBank(
                     if (attackElapsed[v] < fadeSamples) attackElapsed[v]++
                     // Part selection fixes gain before playback; no controller scanning or smoothing.
                     val ordinary = wet[v][i] * fade
-                    value += ordinary
                     val profile = velocityProfiles[noteId]
                     val velocityGain = if (profile == null) velocityGains[noteId]
                         else changingVelocity(v, noteId, localTime, profile)
-                    val delta = if (profile == null) gainDeltas[noteId] else note.partGain * velocityGain - 1.0
-                    if (delta != 0.0) boostExtra += ordinary * delta
+                    val gain = if (profile == null) noteGains[noteId] else note.partGain * velocityGain
+                    value += ordinary * gain
                     // Fade-weighted power count: transitions track existing note fades,
                     // while relative part boosts remain intact.
                     effectiveVoices += fade * fade
                     val d = shifters[v].chordDryFallback[i] * fade
                     if (abs(d) > abs(strongestDry)) strongestDry = d
-                    if (dryDelta != null) {
+                    if (hasVelocityAttenuation) {
                         val weighted = d * velocityGain
                         if (abs(weighted) > abs(strongestWeightedDry)) strongestWeightedDry = weighted
                     }
                 }
-                dry[i] = strongestDry * 32767.0
-                if (dryDelta != null) dryDelta[i] = (strongestWeightedDry - strongestDry) * 32767.0
+                dry[i] = (if (hasVelocityAttenuation) strongestWeightedDry else strongestDry) * 32767.0
                 // Equal-power chord normalization. Never boost a single voice or
                 // a fading chord; the shared dry path is not normalized.
                 if (effectiveVoices > 1.0) {
                     val normalization = sqrt(effectiveVoices)
                     value /= normalization
-                    boostExtra /= normalization
                 }
                 // Fade the EQ with the existing fade-weighted voice count.
                 // Single active voice is an exact bypass; keep filter history warm.
                 val presence = (effectiveVoices - 1.0).coerceIn(0.0, 1.0)
-                value = chordPresence.process(value, presence)
-                if (levelReference != null) boostExtra = boostPresence.process(boostExtra, presence)
-                // Keep the ordinary chord and boost increment separate until
-                // the common dry path has been filtered and added.
-                if (levelReference != null) {
-                    levelReference[offset + i] = value
-                    out[offset + i] = boostExtra
-                } else out[offset + i] = value
+                out[offset + i] = chordPresence.process(value, presence)
             }
             if (lowHz.isFinite() && (filterActive || dryFilter.needsFadeOut())) {
                 dryFilter.process(dry, segment, lowHz, highPassPercent)
             }
-            if (dryDelta != null && dryDeltaFilter != null && lowHz.isFinite() &&
-                (filterActive || dryDeltaFilter.needsFadeOut())) {
-                dryDeltaFilter.process(dryDelta, segment, lowHz, highPassPercent)
-            }
-            for (i in 0 until segment) {
-                val index = offset + i
-                if (levelReference != null) {
-                    // Preserve the full unboosted mix for RMS matching.
-                    // Saturation belongs only at the final PCM output boundary.
-                    val ordinary = levelReference[index] + dry[i]
-                    levelReference[index] = ordinary
-                    out[index] += ordinary
-                    if (dryDelta != null) out[index] += dryDelta[i]
-                } else out[index] += dry[i]
-            }
+            for (i in 0 until segment) out[offset + i] += dry[i]
             offset += segment
         }
         return out

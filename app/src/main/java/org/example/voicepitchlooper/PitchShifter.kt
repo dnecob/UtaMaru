@@ -54,7 +54,8 @@ class SharedPeriodicityCache {
 class PitchShifter(private val maxRatio: Double = 3.5,
                    private val minRatio: Double = 0.5,
                    private val sharedCoherence: SharedPeriodicityCache? = null,
-                   enableShortGapLegato: Boolean = false) {
+                   enableShortGapLegato: Boolean = false,
+                   private val inverseMidiGrains: Boolean = false) {
     companion object {
         private val MUTE_STEP = 1.0 - kotlin.math.sqrt(1.0 - 0.008)
         private val PITCH_STEP = 1.0 - kotlin.math.sqrt(1.0 - 0.0034)
@@ -299,17 +300,25 @@ class PitchShifter(private val maxRatio: Double = 3.5,
         return dot / kotlin.math.sqrt(referenceEnergy * bb)
     }
 
+    // Use the same radius for scheduling and overlap. At upward shifts the
+    // target period bounds the source grain; downward shifts stay unchanged.
+    private fun grainRadius(targetPeriod: Double): Double {
+        val base = if (inverseMidiGrains) minOf(sourcePeriod, targetPeriod) else sourcePeriod
+        return max(base * 1.2, targetPeriod * 0.90).coerceIn(64.0, 1500.0)
+    }
+
     private fun placePulse(synthesisCenter: Double, targetPeriod: Double, now: Long,
                            detectPeriodicity: Boolean) {
         val sourceTime = synthesisCenter - delay
 
-        val analysisCenter = sourcePulseNear(sourceTime)
+        val mark = sourcePulseNear(sourceTime)
+        val analysisCenter = mark + if (inverseMidiGrains && targetPeriod < sourcePeriod)
+            sourcePeriod * 0.20 else 0.0
 
         val coherence = if (detectPeriodicity) coherenceAt(analysisCenter) else 1f
 
         // Overlap also on downward shifts, when synthesis periods grow longer.
-        val radius = max(sourcePeriod * 1.2, targetPeriod * 0.90)
-            .roundToInt().coerceIn(64, 1500)
+        val radius = grainRadius(targetPeriod).roundToInt()
         val start = synthesisCenter.roundToInt()
         if (shortGapLegato != null || sharedInput) {
             latestLegatoRead = maxOf(latestLegatoRead, analysisCenter.roundToInt().toLong() + maxOf(radius, 426))
@@ -417,7 +426,7 @@ class PitchShifter(private val maxRatio: Double = 3.5,
             if (usable) {
                 if (nextPulse.isNaN()) nextPulse = t.toDouble() + 256.0
                 val periodOut = (rate / outputHz).coerceIn(minOutputPeriod, maxOutputPeriod)
-                val radius = max(sourcePeriod * 1.2, periodOut * 0.9).coerceIn(64.0, 1500.0)
+                val radius = grainRadius(periodOut)
                 // Schedule each grain early enough for its left edge to be available.
                 var scheduled = 0
                 while (nextPulse <= t + radius && scheduled < 4) {
@@ -427,7 +436,14 @@ class PitchShifter(private val maxRatio: Double = 3.5,
                 }
             }
             val idx = t.toInt() and mask
-            val produced = if (weight[idx] > 1e-5f) sum[idx] / weight[idx] else 0f
+            val produced = if (weight[idx] > 1e-5f) {
+                // Overlap experiment 02: denominator floor 0.75 only for
+                // an upward target ratio. Preserve legacy normalization below unity.
+                val w = weight[idx]
+                val denominator = if (inverseMidiGrains && clampedRatio > 1.0)
+                    maxOf(w, 0.75f) else w
+                sum[idx] / denominator
+            } else 0f
             val coherence = if (weight[idx] > 1e-5f)
                 (periodicWeight[idx] / weight[idx]).coerceIn(0f, 1f).toDouble() else 0.0
             // Fast return to voiced synthesis (~1.7ms) avoids leaking the
