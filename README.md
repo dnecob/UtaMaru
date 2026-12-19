@@ -1,4 +1,4 @@
-# 唄まる -UtaMaru- v1.0.2 2026.12/13
+# 唄まる -UtaMaru- v1.1.0 2026.12/19
 
 ### Supported Languages 🇯🇵 🇹🇼 🇭🇰 🇬🇧 🇺🇲 🇦🇺
 The app itself supports Japanese, Traditional Chinese, and English.<br>
@@ -31,8 +31,9 @@ MIDIを利用した音声出力で音数が多くなった時に音質が急激�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v1.0.2.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.0.2/UtaMaru_v1.0.2.apk)<br>
-💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.0.2/WindowsReceiver_Win64.zip)
+📲[UtaMaru_v1.1.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/UtaMaru_v1.1.0.apk)<br>
+💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/WindowsReceiver_Win64.zip)<br>
+📋️[画像付き取扱説明書(html)](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/UtaMaru_Guide_JP.html)
 
 .apkがAndroidアプリのインストーラー<br>
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合にのみ必要なWindows用のツールです。<br>
