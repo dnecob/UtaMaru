@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rest_hold_skip_initial">Hold previous pitch · skip initial rests</string>
+</resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rest_hold_skip_initial">維持上一個音高・跳過開頭休止符</string>
+</resources>

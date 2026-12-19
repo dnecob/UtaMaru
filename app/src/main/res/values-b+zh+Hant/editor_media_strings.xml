@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_load">載入媒體</string>
+    <string name="editor_media_remove">移除媒體</string>
+    <string name="editor_media_play">▶ 播放媒體</string>
+    <string name="editor_media_stop">■ 停止媒體</string>
+    <string name="editor_media_generate">產生樂譜</string>
+    <string name="editor_media_empty">找不到音訊或影片檔案</string>
+    <string name="editor_media_failed">媒體處理失敗：%1$s</string>
+    <string name="editor_media_replace">將目前樂譜替換為媒體音訊產生的樂譜？樂譜起點之前的音訊不會轉換。</string>
+    <string name="editor_media_analyzing">正在產生樂譜…</string>
+    <string name="editor_media_done">樂譜已產生，請確認結果。</string>
+    <string name="editor_media_no_notes">未偵測到音符，請確認靜音判定閾值與媒體位置。</string>
+    <string name="editor_media_position">媒體位置：%1$+d ms</string>
+    <string name="editor_media_drag">媒體波形。左右拖曳調整位置，點按輸入數值。</string>
+    <string name="editor_media_help">左右拖曳波形，配合播放時的節拍器調整位置及 BPM。依選定的音符單位產生樂譜。</string>
+    <string name="editor_media_offset_title">媒體開始位置（秒）</string>
+    <string name="editor_media_offset_note">樂譜開頭為 0 秒。正值延後媒體，負值讓媒體在樂譜之前開始。</string>
+    <string name="editor_media_threshold">靜音判定閾值：%1$d 倍</string>
+    <string name="editor_media_repeat_selection">重複播放選定位置</string>
+    <string name="editor_media_repeat_stop">■ 停止</string>
+    <string name="editor_media_redetect_left">← 偵測音高</string>
+    <string name="editor_media_redetect_right">偵測音高 →</string>
+    <string name="editor_media_redetect_failed">未偵測到音高，音符未變更。</string>
+    <string name="editor_recorded_audio">錄音音訊</string>
+    <string name="editor_record_wireless_title">偵測到無線音訊連線</string>
+    <string name="editor_record_wireless_message">無線音訊輸出可能有延遲，即使跟隨節拍器發聲，產生的樂譜也可能出現時間偏差。\n\n為了準確產生樂譜，建議使用有線連線。</string>
+    <string name="editor_record_wireless_start">開始錄音</string>
+    <string name="editor_media_position_lock">固定位置</string>
+    <string name="editor_media_position_lock_help">固定媒體位置時，左右滑動波形區域即可捲動樂譜。</string>
+    <string name="editor_media_drag_locked">媒體波形。左右滑動可捲動樂譜，點按可輸入位置數值。</string>
+    <string name="editor_media_help_locked">固定位置時，左右滑動波形可捲動樂譜。可使用 ±ms 按鈕或輸入數值調整位置。依選定的音符單位產生樂譜。</string>
+    <string name="editor_media_position_invalid">請輸入有效的數值。</string>
+    <string name="staff_game_wireless_message">無線音訊輸出可能有延遲，即使跟隨媒體音訊或預備拍發聲，音高判定的時間也可能出現偏差。\n\n為了準確判定，建議使用有線連線。</string>
+    <string name="staff_game_wireless_start">開始訓練</string>
+    <string name="editor_media_range">範圍音高偵測</string>
+    <string name="editor_media_range_start">點選樂譜上緣或下緣，指定起始位置。</string>
+    <string name="editor_media_range_end">可捲動樂譜，再點選上緣或下緣指定結束位置。</string>
+    <string name="editor_media_range_count">選定範圍：%1$d 個音符單位（可重新點選結束位置）。</string>
+    <string name="editor_media_range_confirm">偵測此範圍</string>
+    <string name="editor_media_range_analyzing">正在偵測選定範圍…</string>
+    <string name="editor_media_range_done">選定範圍的音高偵測已完成。</string>
+</resources>

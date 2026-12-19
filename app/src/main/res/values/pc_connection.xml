@@ -1,0 +1,6 @@
+<resources>
+    <string name="pc_use_usb">USB接続を使用する</string>
+    <string name="pc_wifi_address">Wi-Fiを使用する場合はPCのIPv4アドレスを入力</string>
+    <string name="pc_wifi_hint">例：192.168.1.10</string>
+    <string name="pc_wifi_required">PCの接続先を入力してください。</string>
+</resources>

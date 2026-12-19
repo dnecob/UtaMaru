@@ -27,7 +27,12 @@ internal data class StaffGameBgmFile(val uri: Uri, val name: String, val folder:
     val key: String get() = Uri.encode(volume) + "/" + Uri.encode(folder) + "/" + Uri.encode(name)
 }
 internal data class StaffGameBgm(val file: StaffGameBgmFile, val offsetMs: Long = 0L,
-    val bgaTransparency: Int = 50)
+    val bgaTransparency: Int = 50, val audioKey: String? = null,
+    val audioFile: StaffGameBgmFile? = null, val audioStartMs: Long = 0L) {
+    val firstStartMs: Long get() = if (audioFile == null) offsetMs else minOf(offsetMs, audioStartMs)
+    val durationMs: Long get() = file.durationMs
+    val audioMissing: Boolean get() = audioKey != null && audioFile == null
+}
 
 internal fun staffGameBgmOffset(offset: Long, duration: Long, scoreDuration: Long): Long =
     offset.coerceIn(1L - duration.coerceAtLeast(1L), (scoreDuration - 1L).coerceAtLeast(0L))
@@ -35,13 +40,36 @@ internal fun staffGameBgmOffset(offset: Long, duration: Long, scoreDuration: Lon
 internal class StaffGameBgmStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("utamaru_staff_game_bgm_scores_v1", Context.MODE_PRIVATE)
     fun has(file: StaffGameBgmFile) = prefs.contains(file.key)
-    fun save(bgm: StaffGameBgm, notes: List<ScoreNote>, bpm: Double, countInBeats: Int) {
-        prefs.edit().putString(bgm.file.key, JSONObject().apply {
-            put("score", ScoreParser.serialize(notes)); put("bpm", bpm); put("offsetMs", bgm.offsetMs)
-            put("countInBeats", countInBeats)
-            put("bgaTransparency", bgm.bgaTransparency.coerceIn(0, 100))
-        }.toString()).apply()
+    // A secondary track shares the main audio record, but never imports its score.
+    fun position(file: StaffGameBgmFile): Long {
+        val raw = prefs.getString(file.key, null) ?: return 0L
+        return JSONObject(raw).optLong("offsetMs", 0L)
     }
+    fun save(bgm: StaffGameBgm, notes: List<ScoreNote>, bpm: Double, countInBeats: Int,
+             missing: Set<String>): List<StaffGameBgmFile> {
+        val score = ScoreParser.serialize(notes)
+        val editor = prefs.edit()
+        val changed = mutableListOf<StaffGameBgmFile>()
+        fun write(file: StaffGameBgmFile, offset: Long, audioKey: String?, transparency: Int) {
+            if (file.key in missing) return
+            val record = JSONObject().apply {
+                audioKey?.let { put("audioKey", it) }
+                put("score", score); put("bpm", bpm); put("offsetMs", offset)
+                put("countInBeats", countInBeats)
+                put("bgaTransparency", transparency.coerceIn(0, 100))
+            }.toString()
+            if (prefs.getString(file.key, null) != record) {
+                editor.putString(file.key, record)
+                changed.add(file)
+            }
+        }
+        write(bgm.file, bgm.offsetMs, bgm.audioKey, bgm.bgaTransparency)
+        bgm.audioFile?.let { write(it, bgm.audioStartMs, null, 50) }
+        if (changed.isNotEmpty()) check(editor.commit()) { "Training media save failed" }
+        return changed
+    }
+    fun savedKeys(): Set<String> = prefs.all.keys.toSet()
+    fun removeSaved(keys: Set<String>): Set<String> = removeSavedMediaPreferences(prefs, keys)
     fun load(file: StaffGameBgmFile): StaffGameSavedScore? {
         val raw = prefs.getString(file.key, null) ?: return null
         val value = JSONObject(raw)
@@ -53,7 +81,8 @@ internal class StaffGameBgmStore(private val context: Context) {
         val bpm = normalizeScoreBpm(value.getDouble("bpm"))
         return StaffGameSavedScore(notes, bpm, value.getLong("offsetMs"),
             staffGameValidCount(value.optInt("countInBeats", -1)),
-            value.optInt("bgaTransparency", 50).coerceIn(0, 100))
+            value.optInt("bgaTransparency", 50).coerceIn(0, 100),
+            value.optString("audioKey", "").takeIf { file.isVideo && it.isNotEmpty() })
     }
 }
 
@@ -67,7 +96,27 @@ internal object StaffGameBgmLibrary {
             (Build.VERSION.SDK_INT >= 34 && granted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED))
         else canReadAudio(context)
 
-    fun scan(context: Context): List<StaffGameBgmFile> {
+    // Old records are keyed by path, without a media type. Absence is conclusive
+    // only when both audio and all video are visible and the volume stays mounted.
+    private fun hasCompleteReadAccess(context: Context): Boolean = canReadAudio(context) &&
+        (Build.VERSION.SDK_INT < 33 || granted(context, Manifest.permission.READ_MEDIA_VIDEO))
+
+    fun scanWithCoverage(context: Context): StaffGameBgmScan {
+        val completeBefore = hasCompleteReadAccess(context)
+        val volumesBefore = if (completeBefore) MediaStore.getExternalVolumeNames(context) else emptySet()
+        val entries = scan(context)
+        val completeAfter = hasCompleteReadAccess(context)
+        val volumesAfter = if (completeAfter) MediaStore.getExternalVolumeNames(context) else emptySet()
+        val completeVolumes = if (completeBefore && completeAfter && volumesBefore == volumesAfter)
+            volumesBefore else emptySet()
+        return StaffGameBgmScan(entries, completeVolumes)
+    }
+
+    fun scan(context: Context): List<StaffGameBgmFile> = scanFiles(context, false)
+
+    fun scanStaffAudio(context: Context): List<StaffGameBgmFile> = scanFiles(context, true)
+
+    private fun scanFiles(context: Context, staffOnly: Boolean): List<StaffGameBgmFile> {
         val cols = arrayOf(BaseColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.VOLUME_NAME,
             MediaStore.MediaColumns.DURATION, MediaStore.MediaColumns.MIME_TYPE)
@@ -75,11 +124,11 @@ internal object StaffGameBgmLibrary {
         fun collect(video: Boolean) {
             val collection = if (video) MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
                 else MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-            // Keep all indexed videos; extend the audio library to Movies as well.
-            val selection = if (video) null else "(LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ? OR " +
-                "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ? OR " +
-                "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ?)"
-            val args = if (video) null else arrayOf("download/%", "music/%", "movies/%")
+            val args = if (video) null else if (staffOnly) arrayOf("download/%", "music/%")
+                else arrayOf("download/%", "music/%", "movies/%")
+            val selection = args?.joinToString(" OR ", "(", ")") {
+                "LOWER(${MediaStore.MediaColumns.RELATIVE_PATH}) LIKE ?"
+            }
             val cursor = context.contentResolver.query(collection, cols, selection, args, null)
                 ?: error("MediaStore query failed")
             cursor.use {
@@ -88,6 +137,8 @@ internal object StaffGameBgmLibrary {
                     val folder = it.getString(2)?.trimEnd('/').orEmpty()
                     val volume = it.getString(3) ?: continue
                     val mime = it.getString(5).orEmpty()
+                    if (staffOnly && (!MidiLibrary.isLibraryFolder(folder) ||
+                            (mime.isNotBlank() && !mime.startsWith("audio/", true)))) continue
                     val audioFolder = MidiLibrary.isLibraryFolder(folder) ||
                         folder.substringBefore('/').equals("movies", ignoreCase = true)
                     if (!video && (!audioFolder || MidiLibrary.isMidiName(name) ||
@@ -100,7 +151,7 @@ internal object StaffGameBgmLibrary {
             }
         }
         if (canReadAudio(context)) collect(false)
-        if (canReadVideo(context)) collect(true)
+        if (!staffOnly && canReadVideo(context)) collect(true)
         return items.distinctBy { it.key }.sortedWith(compareBy<StaffGameBgmFile> { it.name.lowercase(Locale.ROOT) }
             .thenBy { it.folder.lowercase(Locale.ROOT) }.thenBy { it.volume })
     }
@@ -159,25 +210,74 @@ internal object StaffGameBgmLibrary {
     }
 }
 
-/** Prepared on the capture worker BEFORE microphone/clock initialization. No decoding on the UI. */
-internal class StaffGameBgmPlayback(context: Context, private val bgm: StaffGameBgm,
-    surface: Surface? = null, onVideoFrame: (Boolean) -> Unit = {},
-    onVideoSize: (Int, Int) -> Unit = { _, _ -> }, onVideoFallback: () -> Unit = {}) : AutoCloseable {
-    @Volatile private var activePlayer: MediaPlayer? = null
-    @Volatile private var failure: String? = null
-    private var started = false
-    private fun prepare(context: Context, surface: Surface?, onVideoFrame: (Boolean) -> Unit,
-        onVideoSize: (Int, Int) -> Unit): MediaPlayer {
-        val p = MediaPlayer()
+// A single owner hands the prepared player from the view to the capture worker.
+// Serialize disposal with preparation so switching tracks never blocks the UI.
+internal class StaffVideoPreparation(context: Context, val uri: Uri, surface: Surface) {
+    private companion object {
+        val worker = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+            Thread(r, "utamaru-video-prepare")
+        }
+    }
+    @Volatile private var discarded = false
+    private val result = worker.submit<MediaPlayer?> {
+        var player: MediaPlayer? = null
         try {
+            if (discarded || !surface.isValid) return@submit null
+            val p = MediaPlayer()
+            player = p
             p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+            p.setSurface(surface)
+            p.setDataSource(context, uri)
+            p.prepare()
+            if (discarded || !surface.isValid) return@submit null
+            player = null
+            p
+        } catch (_: Exception) {
+            null // Retry through normal playback setup.
+        } finally {
+            player?.release()
+            surface.release()
+        }
+    }
+    @Synchronized fun take(): MediaPlayer? {
+        if (discarded) return null
+        val ready = result.get()
+        discarded = true
+        return ready
+    }
+    @Synchronized fun discard() {
+        if (discarded) return
+        discarded = true
+        worker.execute { runCatching { result.get()?.release() } }
+    }
+}
+
+/** Finish setup before microphone/clock initialization. */
+internal class StaffGameBgmPlayback(context: Context, private val bgm: StaffGameBgm,
+    surface: Surface? = null, onVideoFrame: (Boolean) -> Unit = {},
+    onVideoSize: (Int, Int) -> Unit = { _, _ -> }, onVideoFallback: () -> Unit = {},
+    private val preparedVideo: StaffVideoPreparation? = null) : AutoCloseable {
+    @Volatile private var activePlayer: MediaPlayer? = null
+    @Volatile private var failure: String? = null
+    @Volatile private var replacement: MediaPlayer? = null
+    private var nextSync = 0.0
+    private var driftChecks = 0
+    private var videoStarted = false
+    private var audioStarted = false
+    private fun prepare(context: Context, surface: Surface?, onVideoFrame: (Boolean) -> Unit,
+        onVideoSize: (Int, Int) -> Unit, source: StaffGameBgmFile = bgm.file): MediaPlayer {
+        val ready = if (surface != null) preparedVideo?.take() else null
+        val p = ready ?: MediaPlayer()
+        try {
+            if (ready == null) p.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
             p.setOnErrorListener { _, what, extra ->
-                if (activePlayer === p) failure = "BGM: $what / $extra"
+                if (activePlayer === p || replacement === p) failure = "BGM: $what / $extra"
                 true
             }
             if (surface != null) {
-                p.setSurface(surface)
+                if (ready == null) p.setSurface(surface)
                 p.setOnInfoListener { _, what, _ ->
                     if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START && activePlayer === p) onVideoFrame(true)
                     false
@@ -187,34 +287,81 @@ internal class StaffGameBgmPlayback(context: Context, private val bgm: StaffGame
                 }
                 p.setOnCompletionListener { if (activePlayer === p) onVideoFrame(false) }
             }
-            p.setDataSource(context, bgm.file.uri)
-            p.prepare()
+            if (ready == null) {
+                p.setDataSource(context, source.uri)
+                p.prepare()
+            } else {
+                check(p.duration >= 0)
+            }
+            if (source.isVideo && bgm.audioFile != null) p.setVolume(0f, 0f)
             return p
         } catch (e: Exception) { p.release(); throw e }
     }
     init {
-        activePlayer = if (surface != null) {
-            try { prepare(context, surface, onVideoFrame, onVideoSize) }
-            catch (_: Exception) {
-                onVideoFallback()
-                prepare(context, null, onVideoFrame, onVideoSize)
+        check(!bgm.audioMissing) { context.getString(R.string.training_audio_missing) }
+        val audio = bgm.audioFile
+        try {
+            // A replacement never falls back to the original soundtrack, including
+            // when transparency is 100% or no video surface could be obtained.
+            if (audio != null) replacement = prepare(context, null, onVideoFrame, onVideoSize, audio)
+            if (surface != null) {
+                activePlayer = try {
+                    try { prepare(context, surface, onVideoFrame, onVideoSize) }
+                    catch (e: Exception) {
+                        if (preparedVideo == null) throw e
+                        prepare(context, surface, onVideoFrame, onVideoSize)
+                    }
+                }
+                catch (_: Exception) {
+                    onVideoFallback()
+                    null
+                }
+                activePlayer?.let { p ->
+                    if (p.videoWidth > 0 && p.videoHeight > 0) onVideoSize(p.videoWidth, p.videoHeight)
+                }
             }
-        } else prepare(context, null, onVideoFrame, onVideoSize)
-        if (surface != null) activePlayer?.let { p ->
-            if (p.videoWidth > 0 && p.videoHeight > 0) onVideoSize(p.videoWidth, p.videoHeight)
+            if (activePlayer == null && audio == null)
+                activePlayer = prepare(context, null, onVideoFrame, onVideoSize)
+        } catch (e: Exception) {
+            close()
+            throw e
         }
     }
-    /** Signed score-relative time: start from the file head even before slot zero. */
+
+    /** Each track starts at its own signed position on the score timeline.
+     * Correct only sustained video drift. Never seek the audible backing track. */
     fun advance(scoreSeconds: Double) {
         failure?.let { error(it) }
-        if (!started && scoreSeconds >= bgm.offsetMs / 1000.0) {
-            checkNotNull(activePlayer).start()
-            started = true
+        if (!audioStarted && replacement != null && scoreSeconds >= bgm.audioStartMs / 1000.0) {
+            replacement?.start()
+            audioStarted = true
+            nextSync = scoreSeconds + 0.75
+        }
+        if (!videoStarted && scoreSeconds >= bgm.offsetMs / 1000.0) {
+            activePlayer?.start()
+            videoStarted = true
+            nextSync = scoreSeconds + 0.75
+        }
+        if (!videoStarted || !audioStarted || scoreSeconds < nextSync) return
+        val audio = replacement ?: return
+        val video = activePlayer ?: return
+        nextSync = scoreSeconds + 0.5
+        if (!audio.isPlaying || !video.isPlaying) return
+        val target = audio.currentPosition.toLong() + bgm.audioStartMs - bgm.offsetMs
+        val drift = kotlin.math.abs(video.currentPosition.toLong() - target)
+        driftChecks = if (drift > 100L) driftChecks + 1 else 0
+        if (driftChecks >= 2 && target in 0L until bgm.file.durationMs) {
+            video.seekTo(target, MediaPlayer.SEEK_CLOSEST)
+            driftChecks = 0
+            nextSync = scoreSeconds + 1.5
         }
     }
     override fun close() {
         val p = activePlayer
+        val audio = replacement
         activePlayer = null
+        replacement = null
+        try { audio?.release() } catch (_: Exception) {}
         try { p?.release() } catch (_: Exception) {}
     }
 }

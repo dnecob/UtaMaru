@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="staff_audio_permission_note">請允許存取音樂和音訊以載入音訊檔案。</string>
+  <string name="staff_audio_scanning">正在搜尋音訊檔案…</string>
+  <string name="staff_audio_folders">Download 和 Music 資料夾中的音訊檔案（不含 MIDI）</string>
+  <string name="staff_audio_empty">找不到音訊檔案</string>
+  <string name="staff_audio_opening">正在檢查音訊檔案…</string>
+</resources>

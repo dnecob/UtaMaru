@@ -7,13 +7,11 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.app.AlertDialog
 import android.graphics.Canvas
-import android.graphics.LinearGradient
 import android.graphics.Rect
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -107,6 +105,9 @@ class PianoRollEditor(
     private lateinit var checkpointButton: Button
     private var recordingSnapshot: EditorSnapshot? = null
     private var recorder: MelodyRecorder? = null
+    private var liveRecording: EditorRecordingPcm? = null
+    private var liveRecordingOffsetMs = 0L
+    private var recordingWarningDialog: AlertDialog? = null
     private var countInActive = false
     private var countdownToken = 0
     private var countdownPlayer: CountInClickPlayer? = null
@@ -132,9 +133,10 @@ class PianoRollEditor(
                 selected = nextSelection
                 syncSelection()
             }
-            val left = scoreView.beatLeft(selected)
+            val left = scoreView.gameLeadPixels + scoreView.beatLeft(selected)
             val fractional = (timeBeats - timeBeats.toInt()) * scoreView.beatWidth * gridSlots
             timeline.scrollTo((left + fractional.toInt() - timeline.width / 3).coerceAtLeast(0), 0)
+            if (::mediaTrack.isInitialized) mediaTrack.invalidate()
             handler.postDelayed(this, 40L)
         }
     }
@@ -216,6 +218,14 @@ class PianoRollEditor(
             setBackgroundColor(colors.surface)
             setPadding(dp(12), dp(4), dp(12), 0)
         }
+        val rangeRecordButton = Button(activity).apply {
+            setText(R.string.range_record_start)
+            isAllCaps = false
+            isEnabled = false
+            minWidth = 0
+            minimumWidth = 0
+            setPadding(dp(8), 0, dp(8), 0)
+        }
         val titleRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -229,6 +239,7 @@ class PianoRollEditor(
                 setAutoSizeTextTypeUniformWithConfiguration(12, 18, 1,
                     android.util.TypedValue.COMPLEX_UNIT_SP)
             }, LinearLayout.LayoutParams(0, dp(44), 1f))
+            addView(rangeRecordButton, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)))
             addView(Button(activity).apply {
                 text = activity.getString(R.string.staff_game_range_close)
                 isAllCaps = false
@@ -324,6 +335,37 @@ class PianoRollEditor(
         var micReadyAt = 0L
         var micFailed = false
         fun visible() = !closed && gameMode && gameRangeDialog === rangeDialog && rangeDialog.isShowing
+        var recording: RangeRecording? = null
+        val normalText = rangeRecordButton.textColors
+        fun finishRecording() {
+            val session = recording ?: return
+            recording = null
+            if (gameRangeMonitor?.recording === session) gameRangeMonitor?.recording = null
+            session.finish()
+            rangeRecordButton.setText(R.string.range_record_start)
+            rangeRecordButton.setTextColor(normalText)
+        }
+        rangeRecordButton.setOnClickListener {
+            if (recording != null) {
+                finishRecording()
+                return@setOnClickListener
+            }
+            val monitor = gameRangeMonitor ?: return@setOnClickListener
+            if (!visible() || activeButton != null || micFailed) return@setOnClickListener
+            val session = RangeRecording(activity, gameNoiseThresholdPercent)
+            recording = session
+            monitor.recording = session
+            rangeRecordButton.setText(R.string.range_record_stop)
+            rangeRecordButton.setTextColor(Color.rgb(215, 45, 45))
+            session.start { name ->
+                activity.runOnUiThread {
+                    if (recording === session) finishRecording()
+                    val message = if (name == null) activity.getString(R.string.range_record_error)
+                        else activity.getString(R.string.range_record_saved, name)
+                    Toast.makeText(activity.applicationContext, message, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
         val resumeMic = object : Runnable {
             override fun run() {
                 if (!visible() || !granted || activeButton != null || micFailed || gameRangeMonitor != null) return
@@ -333,11 +375,16 @@ class PianoRollEditor(
                 capture = StaffGameRangePitchMonitor(onPitch = { hz ->
                     handler.post {
                         if (visible() && activeButton == null && gameRangeMonitor === capture &&
-                            android.os.SystemClock.uptimeMillis() >= micReadyAt) showInput(hz)
+                            android.os.SystemClock.uptimeMillis() >= micReadyAt) {
+                            rangeRecordButton.isEnabled = true
+                            showInput(hz)
+                        }
                     }
                 }, onDone = { error ->
                     handler.post {
                         if (gameRangeMonitor === capture) {
+                            finishRecording()
+                            rangeRecordButton.isEnabled = false
                             gameRangeMonitor = null
                             if (visible() && error != null && activeButton == null) {
                                 micFailed = true
@@ -383,6 +430,8 @@ class PianoRollEditor(
             handler.removeCallbacks(autoStop)
             if (activeButton === button) { stopReference(); return }
             resetActiveButton()
+            finishRecording()
+            rangeRecordButton.isEnabled = false
             activeButton = button
             button.text = "■"
             button.isSelected = true
@@ -457,6 +506,7 @@ class PianoRollEditor(
         gameRangeDialog = rangeDialog
         gameRangeResume = { scheduleMic() }
         rangeDialog.setOnDismissListener {
+            finishRecording()
             if (gameRangeDialog === rangeDialog) {
                 gameRangeDialog = null
                 gameRangeResume = null
@@ -491,15 +541,15 @@ class PianoRollEditor(
     private var gameRunning = false
     private var gameDisplayedSeconds = 0.0
     private var gameStartToken = 0
+    private var gameRouteWarningDialog: AlertDialog? = null
     private val gameTrace = ArrayList<StaffGamePitchSpan>()
-    private val gameRestTrace = ArrayList<StaffGameRestSpan>()
     private val gameHitEffects = StaffGameHitEffects()
     private val gameUiStep = object : Runnable {
         override fun run() {
             if (closed || !gameRunning) return
             if (gameTiming == null || gameCapture == null) return
             scoreViewport.invalidate()
-            if (gameBgm != null && ::gameBgmTrack.isInitialized) gameBgmTrack.invalidate()
+            if (gameBgm != null && ::gameBgmTrack.isInitialized) invalidateTrainingTracks()
             scoreViewport.postOnAnimation(this)
         }
     }
@@ -531,7 +581,6 @@ class PianoRollEditor(
 
     private fun appendGamePitch(timing: StaffGameTiming, from: Double, to: Double, hz: Double?) {
         appendStaffGamePitch(gameTrace, timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
-        appendStaffGameRest(gameRestTrace, timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
         gameMatchedSlots += staffGameMatchedSlots(timing, from, to, hz) { slot -> model.noteAt(slot).frequency }
         gameHitEffects.onPitch(timing, from, to, hz, gameTrace.lastOrNull(), SystemClock.uptimeMillis())
         scoreView.invalidate()
@@ -582,10 +631,55 @@ class PianoRollEditor(
 
     private var gameBgm: StaffGameBgm? = null
     private val gameBgmStore = StaffGameBgmStore(activity)
+    // A still-open clip must not recreate a record deleted by a later library scan.
+    private val missingMediaKeys = mutableSetOf<String>()
+
+    private fun cleanupMissingMedia(scan: StaffGameBgmScan) {
+        // Refresh the URI even if the file was re-indexed. Preserve the saved
+        // key on a missing or inaccessible track so the original cannot leak.
+        val current = gameBgm
+        if (current != null && current.audioKey != null && gameCapture == null) {
+            val found = scan.entries.firstOrNull { !it.isVideo && it.key == current.audioKey }
+            val audio = if (found != null && found.durationMs <= 0L && current.audioFile?.uri == found.uri)
+                current.audioFile else found
+            if (current.audioFile != audio) {
+                gameBgm = current.copy(audioFile = audio, audioStartMs =
+                    if (audio == null) 0L else if (current.audioFile != null) current.audioStartMs
+                    else gameBgmStore.position(audio))
+                updateBgmUi()
+            }
+        }
+        missingMediaKeys.removeAll(scan.presentKeys)
+        val keys = gameBgmStore.savedKeys() + mediaScoreStore.savedKeys() +
+            listOfNotNull(gameBgm?.file?.key, editorMedia?.file?.takeUnless { it.volume == "recording" }?.key)
+        val missing = scan.missingKeys(keys)
+        missingMediaKeys.addAll(missing)
+        val deleted = linkedSetOf<String>()
+        try { deleted.addAll(gameBgmStore.removeSaved(missing)) } catch (e: Exception) { errorToast(e) }
+        try { deleted.addAll(mediaScoreStore.removeSaved(missing)) } catch (e: Exception) { errorToast(e) }
+        // One notification per distinct file, even if both editor and training data existed.
+        deleted.sorted().forEach { key ->
+            Toast.makeText(activity, activity.getString(R.string.media_saved_data_deleted,
+                savedMediaDisplayName(key)), Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun notifyMediaSaved(file: StaffGameBgmFile) {
+        Toast.makeText(activity, activity.getString(R.string.media_saved_data_saved, file.name),
+            Toast.LENGTH_SHORT).show()
+    }
     private lateinit var gameBgmTrack: GameBgmTrackView
     private lateinit var gameBgmAddButton: Button
     private lateinit var gameBgmRemoveButton: Button
     private lateinit var gameBgaView: StaffGameBgaView
+    private lateinit var gameAudioStatus: TextView
+    private lateinit var gameAudioChoose: Button
+    private lateinit var gameAudioReset: Button
+    private lateinit var gameAudioTrack: GameBgmTrackView
+    private fun invalidateTrainingTracks() {
+        gameBgmTrack.invalidate()
+        if (::gameAudioTrack.isInitialized) gameAudioTrack.invalidate()
+    }
     private lateinit var gameBgaControls: LinearLayout
     private lateinit var gameBgaLabel: TextView
     private lateinit var gameBgaBar: SeekBar
@@ -594,7 +688,7 @@ class PianoRollEditor(
     private fun scoreDurationMs(): Long = (model.size * 15000.0 / editorBpm).roundToLong()
     private fun updateBgmLead() {
         if (!::scoreView.isInitialized) return
-        val offset = if (gameMode) gameBgm?.offsetMs ?: 0L else 0L
+        val offset = if (gameMode) gameBgm?.firstStartMs ?: 0L else if (liveRecording != null) liveRecordingOffsetMs else if (editorMedia != null) mediaOffsetMs else 0L
         val lead = staffGameBgmLeadingPixels(offset, scoreView.beatWidth, editorBpm)
         if (scoreView.updateGameLeadPixels(lead)) {
             scoreViewport.invalidate()
@@ -603,9 +697,10 @@ class PianoRollEditor(
     }
     private fun updateBgmUi() {
         if (!::gameBgmTrack.isInitialized) return
+        gameAudioTrack.visibility = if (gameMode && gameBgm?.audioFile != null) View.VISIBLE else View.GONE
         gameBgmTrack.visibility = if (gameMode && gameBgm != null) View.VISIBLE else View.GONE
         updateBgmLead()
-        gameBgmTrack.invalidate()
+        invalidateTrainingTracks()
         if (!::gameBgmAddButton.isInitialized) return
         val available = gameCapture == null
         gameBgmAddButton.isEnabled = available
@@ -613,6 +708,16 @@ class PianoRollEditor(
         val video = gameBgm?.takeIf { gameMode && it.file.isVideo }
         if (::gameBgaControls.isInitialized) {
             gameBgaControls.visibility = if (video != null) View.VISIBLE else View.GONE
+            gameAudioChoose.isEnabled = available && video != null
+            gameAudioReset.isEnabled = available && video?.audioKey != null
+            gameAudioStatus.text = when {
+                video == null -> ""
+                video.audioMissing -> activity.getString(R.string.training_audio_missing) +
+                    "\n" + savedMediaDisplayName(requireNotNull(video.audioKey))
+                video.audioFile != null -> activity.getString(R.string.training_audio_using, video.audioFile.name)
+                video.file.hasAudio -> activity.getString(R.string.training_audio_original)
+                else -> activity.getString(R.string.training_audio_silent)
+            }
             gameBgaBar.isEnabled = available
             gameBgaLabel.isEnabled = available
             val transparency = video?.bgaTransparency ?: 50
@@ -620,52 +725,85 @@ class PianoRollEditor(
             gameBgaLabel.text = activity.getString(R.string.staff_bga_transparency, transparency)
             gameBgaBar.contentDescription = gameBgaLabel.text
         }
-        if (::gameBgaView.isInitialized) gameBgaView.configure(video)
+        if (::gameBgaView.isInitialized) {
+            gameBgaView.configure(video)
+            gameBgaView.prepareVideo(video?.takeIf {
+                available && !closed && !it.audioMissing && it.bgaTransparency < 100
+            }?.file)
+        }
     }
     private fun assignBgm(value: StaffGameBgm?) {
-        gameBgm = value?.copy(offsetMs = staffGameBgmOffset(value.offsetMs, value.file.durationMs, scoreDurationMs()))
+        gameBgm = value?.copy(offsetMs = staffGameBgmOffset(value.offsetMs, value.durationMs, scoreDurationMs()))
         gameTrace.clear()
-        gameRestTrace.clear()
         clearGameResult()
         updateBgmUi()
         scoreViewport.invalidate()
         scoreView.invalidate()
     }
-    private fun chooseGameBgm() {
+    private fun changeGameAudio(audio: StaffGameBgmFile?, positionMs: Long = 0L) {
+        val current = gameBgm ?: return
+        if (closed || !gameMode || gameCapture != null || !current.file.isVideo || audio?.isVideo == true) return
+        if (audio == null && !saveCurrentGameBgm()) return
+        gameBgm = current.copy(audioKey = audio?.key, audioFile = audio, audioStartMs = positionMs)
+        if (!saveCurrentGameBgm()) gameBgm = current
+        else {
+            gameTrace.clear()
+            clearGameResult()
+            scoreViewport.invalidate()
+            scoreView.invalidate()
+        }
+        updateBgmUi()
+    }
+
+    private fun chooseGameBgm(audioOnly: Boolean = false) {
+        if (audioOnly && gameBgm?.file?.isVideo != true) return
+        val title = if (audioOnly) R.string.training_audio_choose else R.string.staff_bgm_add
         if (closed || !gameMode || gameCapture != null) return
         val request = ++gameBgmRequest
         activity.ensureGameMediaPermission {
             if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@ensureGameMediaPermission
-            val loading = AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
+            val loading = AlertDialog.Builder(activity).setTitle(title)
                 .setMessage(R.string.staff_bgm_scanning).setNegativeButton(android.R.string.cancel) { _, _ -> gameBgmRequest++ }.create()
             loading.setOnCancelListener { gameBgmRequest++ }
             gameBgmDialog = loading
             loading.setOnDismissListener { if (gameBgmDialog === loading) gameBgmDialog = null }
             loading.show()
             Thread({
-                val result = runCatching { StaffGameBgmLibrary.scan(activity.applicationContext) }
+                val result = runCatching { StaffGameBgmLibrary.scanWithCoverage(activity.applicationContext) }
                 handler.post {
                     if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@post
                     loading.dismiss()
                     gameBgmDialog = null
-                    result.fold(onSuccess = { entries ->
-                        if (entries.isEmpty()) {
-                            AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
-                                .setMessage(R.string.staff_bgm_no_files)
+                    result.fold(onSuccess = { scan ->
+                        cleanupMissingMedia(scan)
+                        val entries = if (audioOnly) scan.entries.filterNot { it.isVideo } else scan.entries
+                        if (audioOnly && entries.isEmpty()) {
+                            AlertDialog.Builder(activity).setTitle(title)
+                                .setMessage(R.string.training_audio_folders)
                                 .setPositiveButton(android.R.string.ok, null).show()
-                        } else showGameBgmList(entries, request)
+                        } else if (entries.isEmpty()) {
+                            AlertDialog.Builder(activity).setTitle(title)
+                                .setMessage(activity.getString(R.string.staff_bgm_no_files) + "\n\n" +
+                                    activity.getString(R.string.staff_bgm_library_note) + "\n" +
+                                    activity.getString(R.string.training_media_save_note) + "\n" +
+                                    activity.getString(R.string.media_saved_data_delete_note))
+                                .setPositiveButton(android.R.string.ok, null).show()
+                        } else showGameBgmList(entries, request, audioOnly, title)
                     }, onFailure = { bgmError(it) })
                 }
             }, "utamaru-game-bgm-library").start()
         }
     }
-    private fun showGameBgmList(entries: List<StaffGameBgmFile>, request: Int) {
+    private fun showGameBgmList(entries: List<StaffGameBgmFile>, request: Int, audioOnly: Boolean, title: Int) {
         val content = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(4))
         }
         content.addView(TextView(activity).apply {
-            setText(R.string.staff_bgm_library_note); textSize = 12f; setTextColor(muted)
+            text = if (audioOnly) activity.getString(R.string.training_audio_folders) else activity.getString(R.string.staff_bgm_library_note) + "\n" +
+                activity.getString(R.string.training_media_save_note) + "\n" +
+                activity.getString(R.string.media_saved_data_delete_note)
+            textSize = 12f; setTextColor(muted)
         })
         val search = EditText(activity).apply {
             setSingleLine(true); setHint(R.string.midi_library_search); textSize = 15f
@@ -688,7 +826,7 @@ class PianoRollEditor(
                 adapter.notifyDataSetChanged()
             }
         })
-        val chooser = AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_add)
+        val chooser = AlertDialog.Builder(activity).setTitle(title)
             .setView(content).setNegativeButton(android.R.string.cancel, null).create()
         gameBgmDialog = chooser
         chooser.setOnDismissListener { if (gameBgmDialog === chooser) gameBgmDialog = null }
@@ -708,14 +846,26 @@ class PianoRollEditor(
             Thread({
                 val result = runCatching {
                     val file = StaffGameBgmLibrary.resolve(activity.applicationContext, item)
-                    val saved = gameBgmStore.load(file)
-                    file to saved
+                    val saved = if (audioOnly) null else gameBgmStore.load(file)
+                    val key = saved?.audioKey
+                    val audio = if (key == null) null else entries.firstOrNull { !it.isVideo && it.key == key }
+                    val resolved = audio?.let {
+                        runCatching { StaffGameBgmLibrary.resolve(activity.applicationContext, it) }.getOrNull()
+                    }
+                    val position = when {
+                        audioOnly -> gameBgmStore.position(file)
+                        resolved != null -> gameBgmStore.position(resolved)
+                        else -> 0L
+                    }
+                    Triple(file, saved?.copy(audioFile = resolved, audioStartMs = position), position)
                 }
                 handler.post {
                     if (closed || !gameMode || request != gameBgmRequest || gameCapture != null) return@post
                     loading.dismiss(); gameBgmDialog = null
-                    result.fold(onSuccess = { (file, saved) ->
-                        if (saved != null && staffGameNeedsScoreConfirmation(
+                    result.fold(onSuccess = { (file, saved, position) ->
+                        if (audioOnly) {
+                            changeGameAudio(file, position)
+                        } else if (saved != null && staffGameNeedsScoreConfirmation(
                                 gameBgm != null, model.notes(), saved.notes)) {
                             showGameScoreConfirmation(file, saved, request)
                         } else {
@@ -750,11 +900,14 @@ class PianoRollEditor(
         val next = staffGameResolveBgmSettings(
             model.notes(), editorBpm, gameCountInBeats, commonGameCountInBeats, saved, replaceScore)
         // Capture the actual draft before changing notes or BPM. Avoid duplicate undo points.
-        if (next.notes != model.notes() || next.bpm != editorBpm) remember(snapshot())
+        val scoreChanged = next.notes != model.notes()
+        if (scoreChanged || next.bpm != editorBpm) remember(snapshot())
         // Detach the outgoing BGM before changing duration/tempo, so it cannot be clamped
         // using the incoming score's settings. It was already saved before the lookup.
         gameBgm = null
-        if (next.notes != model.notes()) {
+        if (scoreChanged) {
+            // Both panels share the score. Detach the old editor track on replacement.
+            if (editorMedia != null) mediaRemove()
             model.restoreNotes(next.notes)
             selected = 0
         }
@@ -763,7 +916,33 @@ class PianoRollEditor(
         refreshScore()
         timeline.scrollTo(0, 0)
         updateUndoButton()
-        assignBgm(StaffGameBgm(file, next.offsetMs, saved?.bgaTransparency ?: 50))
+        assignBgm(StaffGameBgm(file, next.offsetMs, saved?.bgaTransparency ?: 50,
+            saved?.audioKey, saved?.audioFile, saved?.audioStartMs ?: 0L))
+        if (!scoreChanged) confirmEditorOffset(saved)
+    }
+
+    private fun confirmEditorOffset(saved: StaffGameSavedScore?) {
+        val clip = editorMedia ?: return
+        if (clip.file.volume == "recording") return
+        val bgm = gameBgm ?: return
+        val target = mediaOffsetMs
+        if (saved != null && saved.offsetMs == target) return
+        val request = gameBgmRequest
+        val allowed = staffGameBgmOffset(target, bgm.durationMs, scoreDurationMs())
+        val message = activity.getString(R.string.training_align_positions, target, bgm.offsetMs)
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle(R.string.training_align_title)
+            .setMessage(if (allowed == target) message else
+                message + "\n\n" + activity.getString(R.string.training_align_limit, allowed))
+            .setPositiveButton(R.string.training_align_apply) { _, _ ->
+                if (!closed && gameMode && request == gameBgmRequest && gameCapture == null &&
+                    gameBgm === bgm && editorMedia === clip) setBgmOffset(allowed)
+            }
+            .setNegativeButton(R.string.training_align_keep, null)
+            .setCancelable(false).create()
+        gameBgmDialog = dialog
+        dialog.setOnDismissListener { if (gameBgmDialog === dialog) gameBgmDialog = null }
+        dialog.show()
     }
 
     private fun bgmError(error: Throwable) {
@@ -775,7 +954,8 @@ class PianoRollEditor(
         // The same model is edited in both panels. It is also safe to save while
         // game capture is active: capture only reads the score and its settings.
         return try {
-            gameBgmStore.save(bgm, model.notes(), editorBpm, gameCountInBeats)
+            gameBgmStore.save(bgm, model.notes(), editorBpm, gameCountInBeats, missingMediaKeys)
+                .forEach { notifyMediaSaved(it) }
             true
         } catch (e: Exception) {
             errorToast(e)
@@ -789,36 +969,82 @@ class PianoRollEditor(
             selectGameCount(commonGameCountInBeats)
         }
     }
-    private fun setBgmOffset(ms: Long) {
+    private fun setBgmOffset(ms: Long, secondary: Boolean = false) {
         val bgm = gameBgm ?: return
-        val next = staffGameBgmOffset(ms, bgm.file.durationMs, scoreDurationMs())
-        if (next == bgm.offsetMs) return
-        gameBgm = bgm.copy(offsetMs = next)
+        val file = if (secondary) (bgm.audioFile ?: return) else bgm.file
+        val next = staffGameBgmOffset(ms, file.durationMs, scoreDurationMs())
+        if (next == (if (secondary) bgm.audioStartMs else bgm.offsetMs)) return
+        gameBgm = if (secondary) bgm.copy(audioStartMs = next) else bgm.copy(offsetMs = next)
         updateBgmLead()
-        if (gameTrace.isNotEmpty() || gameRestTrace.isNotEmpty() || gameResultLabel.text.isNotEmpty()) {
-            gameTrace.clear(); gameRestTrace.clear(); clearGameResult(); scoreViewport.invalidate(); scoreView.invalidate()
+        if (gameTrace.isNotEmpty() || gameResultLabel.text.isNotEmpty()) {
+            gameTrace.clear(); clearGameResult(); scoreViewport.invalidate(); scoreView.invalidate()
         }
-        gameBgmTrack.invalidate()
+        invalidateTrainingTracks()
     }
-    private fun askBgmOffset() {
+    private fun askBgmOffset(secondary: Boolean) {
         val bgm = gameBgm ?: return
-        if (gameCapture != null) return
+        if (gameCapture != null || (secondary && bgm.audioFile == null)) return
+        val position = if (secondary) bgm.audioStartMs else bgm.offsetMs
         val field = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true)
-            setText(String.format(java.util.Locale.US, "%.3f", bgm.offsetMs / 1000.0))
+            setText(String.format(java.util.Locale.US, "%.3f", position / 1000.0))
             setSelectAllOnFocus(true)
         }
-        AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_offset_title)
-            .setMessage(R.string.staff_bgm_offset_note).setView(field)
+        val popup = AlertDialog.Builder(activity).setTitle(if (secondary) R.string.training_audio_position else R.string.staff_bgm_offset_title)
+            .setMessage(if (secondary) R.string.training_audio_note else R.string.staff_bgm_offset_note).setView(field)
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton(android.R.string.ok) { _, _ ->
-                field.text.toString().replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() }
-                    ?.let { setBgmOffset((it * 1000.0).roundToLong()) }
-            }.show()
+            .setPositiveButton(android.R.string.ok, null).create()
+        popup.setOnShowListener {
+            popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val seconds = field.text.toString().trim().replace('−', '-').replace('－', '-')
+                    .replace(',', '.').toDoubleOrNull()
+                if (seconds == null || !(seconds * 1000.0).isFinite()) {
+                    field.error = activity.getString(R.string.editor_media_position_invalid)
+                    return@setOnClickListener
+                }
+                val ms = (seconds * 1000.0).roundToLong()
+                popup.dismiss()
+                if (closed || !gameMode || gameCapture != null) return@setOnClickListener
+                setBgmOffset(ms, secondary)
+                updateBgmUi()
+                if (ms < 0L || position < 0L) revealMediaLead(true)
+                if (gameBgm?.audioKey != null) saveCurrentGameBgm()
+            }
+        }
+        popup.show()
+    }
+
+    // Numeric placement should reveal the lead-in even after the IME resizes
+    // the viewport. Dragging retains its existing scroll behaviour.
+    private fun revealMediaLead(training: Boolean) {
+        timeline.scrollTo(0, 0)
+        scoreView.refresh()
+        val token = mediaScrollToken
+        timeline.postOnAnimation {
+            if (token == mediaScrollToken && !closed && gameMode == training && gameCapture == null &&
+                mediaPreview == null && scoreMediaPreview == null && !playbackRunning) {
+                timeline.scrollTo(0, 0)
+                scoreViewport.invalidate()
+                if (training) invalidateTrainingTracks() else mediaTrack.invalidate()
+                updateScrollbar()
+            }
+        }
     }
     /** One lightweight clip, drawn in the exact same time coordinate as the staff. */
-    private inner class GameBgmTrackView(context: Context) : View(context) {
+    private inner class GameBgmTrackView(context: Context, private val secondary: Boolean = false) : View(context) {
+        // Cache the secondary projection so playback drawing does not allocate per frame.
+        private var source: StaffGameBgm? = null
+        private var projected: StaffGameBgm? = null
+        private fun track(): StaffGameBgm? {
+            val main = gameBgm ?: return null
+            if (!secondary) return main
+            if (source !== main) {
+                source = main
+                projected = main.audioFile?.let { StaffGameBgm(it, main.audioStartMs) }
+            }
+            return projected
+        }
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         private var downX = 0f
         private var downOffset = 0L
@@ -832,16 +1058,16 @@ class PianoRollEditor(
         } else (timeline.left + scoreView.left + scoreView.gameLeadPixels + scoreView.beatLeft(0) - timeline.scrollX).toDouble()
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
-            val bgm = gameBgm ?: return
+            val bgm = track() ?: return
             canvas.drawColor(colors.panel)
             val scale = pixelsPerMs()
             val zero = firstNoteX()
             val start = zero + bgm.offsetMs * scale
-            val end = start + bgm.file.durationMs * scale
+            val end = start + bgm.durationMs * scale
             paint.color = muted; paint.textSize = dp(11).toFloat()
             if (cachedBgm != bgm) {
                 cachedBgm = bgm
-                cachedInfo = activity.getString(R.string.staff_bgm_track_info, bgm.offsetMs / 1000.0, bgm.file.durationMs / 1000.0)
+                cachedInfo = activity.getString(if (secondary) R.string.training_audio_info else R.string.staff_bgm_track_info, bgm.offsetMs / 1000.0, bgm.durationMs / 1000.0)
             }
             val left = start.coerceIn(0.0, width.toDouble()).toFloat()
             val right = end.coerceIn(0.0, width.toDouble()).toFloat()
@@ -862,16 +1088,16 @@ class PianoRollEditor(
             paint.color = muted; paint.textSize = dp(11).toFloat()
             canvas.drawText(cachedInfo, dp(5).toFloat(), bottom + dp(13), paint)
         }
-        override fun performClick(): Boolean { super.performClick(); askBgmOffset(); return true }
+        override fun performClick(): Boolean { super.performClick(); askBgmOffset(secondary); return true }
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (gameCapture != null) return true
-            val bgm = gameBgm ?: return false
+            val bgm = track() ?: return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x; downOffset = bgm.offsetMs; dragging = false
                     val start = firstNoteX() + bgm.offsetMs * pixelsPerMs()
                     clipTouched = event.y < height - dp(18) && event.x >= start - dp(8) &&
-                        event.x <= start + bgm.file.durationMs * pixelsPerMs() + dp(8)
+                        event.x <= start + bgm.durationMs * pixelsPerMs() + dp(8)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
@@ -882,13 +1108,13 @@ class PianoRollEditor(
                         // The lead-in grows/shrinks with the clip. Use the original
                         // offset and finger displacement, not the moving score origin,
                         // to avoid feedback or jumps when crossing score zero.
-                        if (dragging) setBgmOffset(downOffset + (dx / pixelsPerMs()).roundToLong())
+                        if (dragging) setBgmOffset(downOffset + (dx / pixelsPerMs()).roundToLong(), secondary)
                     }
                     return true
                 }
                 MotionEvent.ACTION_UP -> {
                     parent?.requestDisallowInterceptTouchEvent(false)
-                    if (!dragging) performClick()
+                    if (!dragging) performClick() else if (gameBgm?.audioKey != null) saveCurrentGameBgm()
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> { parent?.requestDisallowInterceptTouchEvent(false); return true }
@@ -897,18 +1123,771 @@ class PianoRollEditor(
         }
     }
 
+    // Media score import is independent of training BGM and microphone recording.
+    private var editorMedia: EditorMediaClip? = null
+    private var mediaOffsetMs = 0L
+    private var mediaPositionLocked = false
+    private val mediaOffsetButtons = mutableListOf<Button>()
+    private val mediaScoreStore = EditorMediaScoreStore(activity)
+    private var mediaThreshold = editorSettings.getInt("media_score_rms_milli", 50).coerceIn(1, 100)
+    private var mediaPreview: EditorMediaPreview? = null
+    private var scoreMediaPreview: EditorScoreMediaPreview? = null
+    private var selectionRepeat: EditorSelectionRepeat? = null
+    private val repeatEditButtons = mutableListOf<Button>()
+    private val repeatDisabledViews = linkedMapOf<View, Boolean>()
+    private lateinit var editorSurface: ExpandedSliderTouchSurface
+    private var repeatScrollX = 0
+
+    // Only the stop button and direct note-editing controls remain usable.
+    // Snapshot enabled states rather than enabling everything on exit.
+    private fun setSelectionRepeatLock(locked: Boolean) {
+        if (locked) {
+            repeatScrollX = timeline.scrollX
+            val allowed: Set<View> = repeatEditButtons.toSet() + mediaRepeatButton
+            fun visit(view: View) {
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) visit(view.getChildAt(i))
+                } else if (view !== scoreView && view !in allowed &&
+                    (view is Button || view is CheckBox || view is SeekBar ||
+                        view.isClickable || view.isLongClickable || view === mediaTrack)) {
+                    repeatDisabledViews[view] = view.isEnabled
+                    view.isEnabled = false
+                    view.clearFocus()
+                }
+            }
+            visit(editorSurface)
+            dialog.setCancelable(false)
+        } else {
+            for ((view, enabled) in repeatDisabledViews) view.isEnabled = enabled
+            repeatDisabledViews.clear()
+            dialog.setCancelable(true)
+            if (!closed) {
+                updateUndoButton()
+                updateScrollbar()
+            }
+        }
+    }
+    private var mediaTask: Thread? = null
+    private var mediaTaskDialog: AlertDialog? = null
+    private var mediaChooserDialog: AlertDialog? = null
+    private var mediaRequest = 0
+    private var mediaPlaybackSlot = 0.0
+    private lateinit var mediaTrack: EditorMediaTrackView
+    private lateinit var mediaActionRow: LinearLayout
+    private lateinit var mediaLoadButton: Button
+    private lateinit var mediaRemoveButton: Button
+    private lateinit var mediaPlayButton: Button
+    private lateinit var mediaRepeatButton: Button
+    private lateinit var mediaGenerateButton: Button
+    private lateinit var mediaRedetectLeftButton: Button
+    private lateinit var mediaRedetectRightButton: Button
+    private lateinit var mediaRangeButton: Button
+    private lateinit var mediaNormalActions: LinearLayout
+    private lateinit var mediaRangeActions: LinearLayout
+    private lateinit var mediaRangeStatus: TextView
+    private lateinit var mediaRangeConfirm: Button
+    private lateinit var mediaRangeCancel: Button
+    private var mediaRangeSelection: EditorMediaDetectionRange? = null
+    private val mediaRangeDisabledViews = linkedMapOf<View, Boolean>()
+    private lateinit var mediaThresholdLabel: TextView
+    private lateinit var mediaDetails: LinearLayout
+    private lateinit var mediaHelpLabel: TextView
+    private var mediaResumeAt: Long? = null
+    private var mediaScrollToken = 0L
+    private var mediaDragging = false
+    private var mediaPanningScore = false
+    private val mediaResumeStep = Runnable {
+        val at = mediaResumeAt
+        mediaResumeAt = null
+        if (at != null && !closed && !gameMode && recorder == null && !countInActive) {
+            startMediaPreview(at)
+            if (mediaPreview == null) mediaUpdateUi()
+        }
+    }
+    private val mediaUiStep = object : Runnable {
+        override fun run() {
+            val p = mediaPreview ?: return
+            if (closed || gameMode) return
+            mediaPlaybackSlot = p.positionMs() * editorBpm / 15000.0
+            if (timeline.width > 0 && !mediaPanningScore) {
+                val x = scoreView.gameLeadPixels + scoreView.playheadX(mediaPlaybackSlot)
+                val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
+                timeline.scrollTo((x - timeline.width / 2).coerceIn(0,limit),0)
+            }
+            scoreView.invalidate();mediaTrack.invalidate()
+            scoreView.postOnAnimation(this)
+        }
+    }
+    private fun mediaBusy() = countInActive || recorder != null || mediaTask != null || gameMode || closed
+    private fun mediaDisplaySlots(): Int {
+        if (liveRecording != null) return 0 // Recording extends the score on its own sample clock.
+        val clip = editorMedia ?: return 0
+        if (gameMode) return 0
+        val end = (mediaOffsetMs + clip.durationMs).coerceAtLeast(0L)
+        val bars = kotlin.math.ceil(end * editorBpm / 240000.0).toInt().coerceIn(1, ScoreParser.MAX_BEATS / 16)
+        return bars * 16
+    }
+    private fun mediaUpdateUi() {
+        if (!::mediaTrack.isInitialized) return
+        val shown = !gameMode && editorMedia != null && liveRecording == null
+        mediaTrack.visibility = if (shown || (!gameMode && liveRecording != null)) View.VISIBLE else View.GONE
+        if (::mediaActionRow.isInitialized) mediaActionRow.visibility = if (shown) View.VISIBLE else View.GONE
+        if (::mediaDetails.isInitialized) mediaDetails.visibility = if (shown) View.VISIBLE else View.GONE
+        if (::mediaHelpLabel.isInitialized) {
+            mediaHelpLabel.visibility = if (shown) View.VISIBLE else View.GONE
+            mediaHelpLabel.text = activity.getString(if (mediaPositionLocked)
+                R.string.editor_media_help_locked else R.string.editor_media_help)
+        }
+        mediaTrack.contentDescription = activity.getString(if (mediaPositionLocked)
+            R.string.editor_media_drag_locked else R.string.editor_media_drag)
+        if (::mediaRemoveButton.isInitialized) mediaRemoveButton.isEnabled = shown && !mediaBusy() && selectionRepeat == null
+        if (::mediaLoadButton.isInitialized) mediaLoadButton.isEnabled = !mediaBusy() && selectionRepeat == null
+        if (::mediaPlayButton.isInitialized) {
+            mediaPlayButton.text = activity.getString(if (mediaPreview != null || mediaResumeAt != null) R.string.editor_media_stop else R.string.editor_media_play)
+            mediaPlayButton.isEnabled = shown && !mediaBusy() && selectionRepeat == null
+        }
+        updateMediaRepeatButton()
+        for (button in mediaOffsetButtons) {
+            button.isEnabled = shown && !mediaBusy() && selectionRepeat == null && mediaRangeSelection == null
+        }
+        if (::mediaRedetectLeftButton.isInitialized) mediaRedetectLeftButton.isEnabled = shown && !mediaBusy()
+        if (::mediaRedetectRightButton.isInitialized) mediaRedetectRightButton.isEnabled = shown && !mediaBusy()
+        if (::mediaGenerateButton.isInitialized) mediaGenerateButton.isEnabled = shown && !mediaBusy() && selectionRepeat == null && mediaRangeSelection == null
+        if (::mediaRangeButton.isInitialized) mediaRangeButton.isEnabled = shown && !mediaBusy() && selectionRepeat == null && mediaRangeSelection == null
+        scoreView.updateMediaDisplaySlots(mediaDisplaySlots())
+        updateBgmLead()
+        mediaTrack.invalidate();scoreView.invalidate();updateScrollbar()
+    }
+    private fun mediaStopPreview(clearResume: Boolean = true) {
+        if (mediaPreview == null && mediaResumeAt == null) return
+        if (clearResume) { mediaResumeAt = null; handler.removeCallbacks(mediaResumeStep) }
+        val p = mediaPreview
+        mediaPreview = null
+        p?.stop()
+        if (::scoreView.isInitialized) { scoreView.removeCallbacks(mediaUiStep); scoreView.invalidate() }
+        if (::mediaTrack.isInitialized) mediaTrack.invalidate()
+        if (::mediaPlayButton.isInitialized) mediaPlayButton.text = activity.getString(
+            if (mediaResumeAt != null) R.string.editor_media_stop else R.string.editor_media_play)
+    }
+    private fun mediaSuspendForAdjustment() {
+        mediaPreview?.let { mediaResumeAt = it.positionMs().roundToLong() }
+        mediaStopPreview(false)
+        handler.removeCallbacks(mediaResumeStep)
+        if (mediaResumeAt != null && !mediaDragging) handler.postDelayed(mediaResumeStep, 220L)
+    }
+    // When the clip head is visible, leave the lead-in on screen. The
+    // original scroll anchor also makes reversing a drag deterministic.
+    private fun waveformScrollTarget(anchor: Int, initialLead: Int, lead: Int,
+                                     headVisible: Boolean, origin: Int, positiveOffset: Int): Int {
+        if (!headVisible) return (anchor + lead - initialLead).coerceAtLeast(0)
+        return minOf(anchor, origin + positiveOffset).coerceAtLeast(0)
+    }
+
+    // Position lock changes the waveform gesture only. Explicit offset edits
+    // (numeric input and fine-adjustment buttons) remain available.
+    private fun mediaSetOffset(value: Long, numeric: Boolean = false, dragScroll: Int? = null,
+                               dragLead: Int = 0, headVisible: Boolean = false) {
+        if (selectionRepeat != null || mediaRangeSelection != null || mediaBusy()) return
+        val clip = editorMedia ?: return
+        val next = value.coerceIn(1L-clip.durationMs, (ScoreParser.MAX_BEATS*15000.0/editorBpm).roundToLong()-1)
+        if (next == mediaOffsetMs) {
+            if (numeric && next < 0 && mediaPreview == null && scoreMediaPreview == null && !playbackRunning)
+                revealMediaLead(false)
+            return
+        }
+        mediaSuspendForAdjustment()
+        val oldLead = scoreView.gameLeadPixels
+        val previousOffset = mediaOffsetMs
+        mediaOffsetMs = next
+        scoreMediaPreview?.setOffset(next)
+        updateSelectionRepeat()
+        mediaUpdateUi()
+        if (numeric && (next < 0 || previousOffset < 0) && mediaResumeAt == null &&
+            mediaPreview == null && scoreMediaPreview == null && !playbackRunning) {
+            revealMediaLead(false)
+            return
+        }
+        if (dragScroll != null) {
+            val origin = timeline.left + scoreView.left + scoreView.beatLeft(0)
+            val positive = (next.coerceAtLeast(0L) * staffGamePixelsPerMs(scoreView.beatWidth, editorBpm)).roundToInt()
+            val target = waveformScrollTarget(dragScroll, dragLead, scoreView.gameLeadPixels,
+                headVisible, origin, positive)
+            if (timeline.scrollX != target) timeline.scrollTo(target, 0)
+            return
+        }
+        // Only non-gesture adjustments use deferred scrolling.
+        val token = mediaScrollToken
+        val target = (timeline.scrollX + scoreView.gameLeadPixels-oldLead).coerceAtLeast(0)
+        timeline.post {
+            if (token == mediaScrollToken && !closed && !gameMode && mediaPreview == null) {
+                if (scoreMediaPreview != null) followPlayback() else timeline.scrollTo(target,0)
+            }
+        }
+    }
+    private fun mediaAskOffset() {
+        if (selectionRepeat != null || mediaRangeSelection != null || mediaBusy() || editorMedia == null) return
+        val field = EditText(activity).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setSingleLine(true); setText(String.format(java.util.Locale.US,"%.3f",mediaOffsetMs/1000.0));setSelectAllOnFocus(true)
+        }
+        val lock = CheckBox(activity).apply {
+            setText(R.string.editor_media_position_lock)
+            isChecked = mediaPositionLocked
+        }
+        val content = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), 0, dp(20), 0)
+            addView(field, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(lock, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(TextView(activity).apply {
+                setText(R.string.editor_media_position_lock_help)
+                textSize = 12f
+                setTextColor(muted)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        val popup = AlertDialog.Builder(activity).setTitle(R.string.editor_media_offset_title)
+            .setMessage(R.string.editor_media_offset_note).setView(content)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(android.R.string.ok, null).create()
+        popup.setOnShowListener {
+            popup.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val seconds = field.text.toString().replace(',', '.').toDoubleOrNull()
+                if (seconds == null || !seconds.isFinite() || !(seconds * 1000.0).isFinite()) {
+                    field.error = activity.getString(R.string.editor_media_position_invalid)
+                    return@setOnClickListener
+                }
+                if (selectionRepeat == null && !mediaBusy() && editorMedia != null) {
+                    mediaPositionLocked = lock.isChecked
+                    mediaSetOffset((seconds * 1000.0).roundToLong(), numeric = true)
+                    mediaUpdateUi()
+                }
+                popup.dismiss()
+            }
+        }
+        popup.show()
+    }
+    private fun mediaCancelTask() {
+        mediaRequest++
+        mediaTask?.interrupt();mediaTask=null
+        mediaTaskDialog?.dismiss();mediaTaskDialog=null
+        mediaChooserDialog?.dismiss();mediaChooserDialog=null
+        if (::mediaTrack.isInitialized && !closed) mediaUpdateUi()
+    }
+    private fun mediaRemove() {
+        if (mediaRangeSelection != null) finishMediaRangeSelection()
+        if (scoreMediaPreview != null || selectionRepeat != null) stopPlayback()
+        mediaCancelTask();mediaStopPreview()
+        editorMedia?.pcm?.delete();editorMedia=null;mediaOffsetMs=0;mediaPositionLocked=false
+        if (!closed) mediaUpdateUi()
+    }
+    private fun mediaChoose() {
+        if (mediaBusy()) return
+        stopPlayback()
+        val request=++mediaRequest
+        activity.ensureStaffAudioPermission {
+            if (closed || gameMode || request != mediaRequest) return@ensureStaffAudioPermission
+            mediaRunTask<List<StaffGameBgmFile>>(R.string.staff_audio_scanning, { _, _ ->
+                StaffGameBgmLibrary.scanStaffAudio(activity.applicationContext)
+            }) { entries ->
+                // A partial scan cannot prove that a saved video or Movies file was deleted.
+                missingMediaKeys.removeAll(entries.map { it.key }.toSet())
+                val note = activity.getString(R.string.staff_audio_folders) + "\n" +
+                    activity.getString(R.string.editor_media_save_note)
+                if (entries.isEmpty()) {
+                    AlertDialog.Builder(activity).setTitle(R.string.editor_media_load)
+                        .setMessage(activity.getString(R.string.staff_audio_empty) + "\n\n" + note)
+                        .setPositiveButton(android.R.string.ok,null).show()
+                    return@mediaRunTask
+                }
+                val content=LinearLayout(activity).apply {orientation=LinearLayout.VERTICAL;setPadding(dp(12),dp(4),dp(12),0)}
+                content.addView(TextView(activity).apply { text=note; textSize=12f; setTextColor(muted) })
+                val search=EditText(activity).apply {setSingleLine(true);setHint(R.string.midi_library_search)}
+                content.addView(search)
+                val list=android.widget.ListView(activity);var visible=entries
+                val adapter=android.widget.ArrayAdapter<String>(activity,android.R.layout.simple_list_item_1,
+                    entries.map { "${it.name}\n${it.folder}" }.toMutableList())
+                list.adapter=adapter;content.addView(list,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                    minOf(dp(380),activity.resources.displayMetrics.heightPixels*48/100)))
+                search.addTextChangedListener(object:android.text.TextWatcher {
+                    override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int)=Unit
+                    override fun afterTextChanged(s:android.text.Editable?)=Unit
+                    override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int) {
+                        val q=s?.toString()?.trim().orEmpty();visible=entries.filter {it.name.contains(q,true)||it.folder.contains(q,true)}
+                        adapter.clear();adapter.addAll(visible.map {"${it.name}\n${it.folder}"});adapter.notifyDataSetChanged()
+                    }
+                })
+                val chooser=AlertDialog.Builder(activity).setTitle(R.string.editor_media_load).setView(content)
+                    .setNegativeButton(android.R.string.cancel,null).create()
+                mediaChooserDialog=chooser
+                chooser.setOnDismissListener { if(mediaChooserDialog===chooser)mediaChooserDialog=null }
+                list.setOnItemClickListener { _,_,pos,_ ->
+                    val item=visible.getOrNull(pos)?:return@setOnItemClickListener
+                    chooser.dismiss();if(!mediaBusy())mediaOpen(item)
+                }
+                chooser.show()
+            }
+        }
+    }
+    /** Modal, cancellable background tasks; a stale result cannot mutate a closed editor. */
+    private fun <T> mediaRunTask(title: Int, work: (() -> Unit,(Int)->Unit)->T, apply: (T)->Unit) {
+        if (mediaBusy()) return
+        val token=++mediaRequest
+        val box=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(12),dp(20),dp(12)) }
+        val bar=android.widget.ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply {max=100;isIndeterminate=true}
+        box.addView(bar,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(24)))
+        val loading=AlertDialog.Builder(activity).setTitle(title).setView(box)
+            .setNegativeButton(android.R.string.cancel) { _,_ -> mediaCancelTask() }.create()
+        loading.setOnCancelListener {mediaCancelTask()};mediaTaskDialog=loading
+        val thread=Thread({
+            val check={if(Thread.currentThread().isInterrupted)throw InterruptedException();Unit}
+            val result=runCatching {work(check) { p -> handler.post { if(mediaRequest==token&&!closed){bar.isIndeterminate=false;bar.progress=p} } }}
+            handler.post {
+                if(closed||gameMode||token!=mediaRequest){(result.getOrNull() as? EditorMediaClip)?.pcm?.delete();return@post}
+                mediaTask=null;mediaTaskDialog=null;loading.dismiss();mediaUpdateUi()
+                result.fold(onSuccess=apply,onFailure={e->Toast.makeText(activity,activity.getString(R.string.editor_media_failed,e.message?:""),Toast.LENGTH_LONG).show()})
+            }
+        },"editor-media-task")
+        mediaTask=thread;loading.show();mediaUpdateUi();thread.start()
+    }
+    private fun mediaOpen(file: StaffGameBgmFile) {
+        val saved = mediaScoreStore.load(file.key)
+        if (saved == null || (saved.notes == model.notes() && saved.bpm == editorBpm)) {
+            decodeEditorMedia(file, saved, restoreScore = false)
+            return
+        }
+        // Keep both choices readable even on narrow screens.
+        val request = mediaRequest
+        val choices = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val prompt = AlertDialog.Builder(activity)
+            .setTitle(R.string.editor_restore_score_title)
+            .setView(android.widget.ScrollView(activity).apply { addView(choices) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        choices.addView(TextView(activity).apply {
+            text = file.name
+            textSize = 14f
+            setTextIsSelectable(false)
+        })
+        fun addChoice(labelId: Int, bpm: Double, replace: Boolean) {
+            val action = Button(activity).apply {
+                text = activity.getString(labelId, formatScoreBpm(bpm))
+                isAllCaps = false
+                setSingleLine(false)
+                textSize = 15f
+                gravity = Gravity.CENTER
+                setTextColor(ink)
+                backgroundTintList = null
+                val shape = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    setColor(this@PianoRollEditor.colors.panel)
+                    setStroke(dp(1), blue)
+                }
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf((blue and 0x00ffffff) or 0x44000000),
+                    shape, null)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                minimumHeight = dp(56)
+                setOnClickListener {
+                    if (mediaChooserDialog === prompt && request == mediaRequest && !mediaBusy()) {
+                        prompt.dismiss()
+                        decodeEditorMedia(file, saved, restoreScore = replace)
+                    }
+                }
+            }
+            choices.addView(action, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(12) })
+        }
+        addChoice(R.string.editor_restore_media_only, editorBpm, false)
+        addChoice(R.string.editor_restore_score_action, saved.bpm, true)
+        mediaChooserDialog = prompt
+        prompt.setOnDismissListener {
+            if (mediaChooserDialog === prompt) mediaChooserDialog = null
+        }
+        prompt.show()
+    }
+
+    private fun decodeEditorMedia(file: StaffGameBgmFile, saved: EditorMediaSavedScore?, restoreScore: Boolean) {
+        stopPlayback();preview.silence()
+        mediaRunTask<EditorMediaClip>(R.string.staff_audio_opening,{check,_ -> EditorMediaDecoder.decode(activity.applicationContext,file,check)}) { clip ->
+            if (restoreScore && saved != null) remember(snapshot())
+            editorMedia?.pcm?.delete()
+            editorMedia = clip
+            mediaPositionLocked = saved?.positionLocked ?: false
+            mediaOffsetMs = saved?.offsetMs ?: 0L
+            if (restoreScore && saved != null) {
+                model.restoreNotes(saved.notes)
+                selected = 0
+                updateTempo(saved.bpm)
+                refreshScore()
+            }
+            mediaUpdateUi()
+            if (restoreScore) timeline.scrollTo(0, 0)
+        }
+    }
+    private fun startMediaPreview(from: Long) {
+        val clip=editorMedia?:return
+        if(mediaBusy())return
+        mediaStopPreview();stopPlayback();preview.silence()
+        val start=from.coerceAtLeast(minOf(0L,mediaOffsetMs))
+        if(start>=mediaOffsetMs+clip.durationMs)return
+        lateinit var p:EditorMediaPreview
+        p=EditorMediaPreview(clip,mediaOffsetMs,editorBpm,start){err->handler.post {
+            if(mediaPreview===p){mediaStopPreview();mediaUpdateUi();if(err!=null)errorToast(err)}
+        }}
+        mediaPreview=p;mediaPlaybackSlot=start*editorBpm/15000.0
+        mediaUpdateUi();p.start();scoreView.postOnAnimation(mediaUiStep)
+    }
+    private fun toggleMediaPreview() {
+        if(mediaPreview!=null||mediaResumeAt!=null){mediaStopPreview();mediaUpdateUi();return}
+        // Preview from the visible left edge, including negative lead-in if present.
+        val slot=(timeline.scrollX-scoreView.gameLeadPixels-scoreView.beatLeft(0)).toDouble()/scoreView.beatWidth
+        val ms=(slot*15000.0/editorBpm).roundToLong()
+        startMediaPreview(ms.coerceAtLeast(minOf(0L,mediaOffsetMs)))
+    }
+    private fun repeatSelection(): EditorRepeatSelection {
+        val first = aligned(selected)
+        return EditorRepeatSelection(first, List(gridSlots) { model.noteAt(first + it) }, editorBpm, mediaOffsetMs)
+    }
+
+    private fun updateMediaRepeatButton() {
+        if (!::mediaRepeatButton.isInitialized) return
+        mediaRepeatButton.text = activity.getString(if (selectionRepeat != null)
+            R.string.editor_media_repeat_stop else R.string.editor_media_repeat_selection)
+        mediaRepeatButton.isEnabled = selectionRepeat != null || (editorMedia != null && !mediaBusy())
+    }
+
+    private fun updateSelectionRepeat() {
+        selectionRepeat?.update(repeatSelection())
+    }
+
+    private fun stopSelectionRepeat() {
+        val p = selectionRepeat ?: return
+        selectionRepeat = null
+        p.stop()
+        setSelectionRepeatLock(false)
+        updateMediaRepeatButton()
+    }
+
+    private fun toggleSelectionRepeat() {
+        if (selectionRepeat != null) { stopSelectionRepeat(); return }
+        val clip = editorMedia ?: return
+        if (mediaBusy()) return
+        stopPlayback()
+        preview.silence()
+        lateinit var p: EditorSelectionRepeat
+        p = EditorSelectionRepeat(clip, repeatSelection()) { err -> handler.post {
+            if (selectionRepeat === p) {
+                stopSelectionRepeat()
+                if (err != null) errorToast(err)
+            }
+        } }
+        selectionRepeat = p
+        setSelectionRepeatLock(true)
+        updateMediaRepeatButton()
+        p.start()
+    }
+
+    private fun mediaRedetect(fromLeft: Boolean) {
+        val clip=editorMedia ?: return
+        if (mediaBusy()) return
+        val first=aligned(selected)
+        val slots=gridSlots
+        // Only one short PCM window, no full-score pass and no interruption
+        // of the running selection repeat. A failed estimate is non-destructive.
+        val note = try {
+            java.io.RandomAccessFile(clip.pcm,"r").use {
+                MediaScoreAnalyzer.redetect(it,editorBpm,slots,first,mediaOffsetMs,mediaThreshold/1000.0,fromLeft)
+            }
+        } catch (e: Exception) { errorToast(e); return }
+        if (note == null) {
+            Toast.makeText(activity,R.string.editor_media_redetect_failed,Toast.LENGTH_SHORT).show()
+            return
+        }
+        stopPlayback(keepSelectionRepeat = true)
+        val before=model.noteAt(first)
+        editOctave=note/12-1
+        model.setPitch(first,note%12,editOctave,slots)
+        previewIfChanged(before,model.noteAt(first))
+        // No auto-advance: compare the changed note at the same cursor.
+        syncSelection()
+    }
+
+    private fun beginMediaRangeSelection() {
+        if (editorMedia == null || mediaBusy() || selectionRepeat != null || mediaRangeSelection != null) return
+        stopPlayback()
+        preview.silence()
+        mediaRangeSelection = EditorMediaDetectionRange(model.size, editingGridSlots)
+        mediaNormalActions.visibility = View.GONE
+        mediaRangeActions.visibility = View.VISIBLE
+        // Preserve previous disabled states. Only the score navigator and the
+        // two range controls can be operated during selection.
+        val allowed: Set<View> = setOf(scoreView, scoreScrollbar, scrollLeftButton, scrollRightButton,
+            mediaRangeConfirm, mediaRangeCancel) + if (mediaPositionLocked) setOf(mediaTrack) else emptySet()
+        fun visit(view: View) {
+            if (view is ViewGroup) {
+                for (i in 0 until view.childCount) visit(view.getChildAt(i))
+            } else if (view !in allowed && (view is Button || view is CheckBox || view is SeekBar ||
+                    view.isClickable || view.isLongClickable || view === mediaTrack)) {
+                mediaRangeDisabledViews[view] = view.isEnabled
+                view.isEnabled = false
+                view.clearFocus()
+            }
+        }
+        visit(editorSurface)
+        dialog.setCancelable(false)
+        updateMediaRangeStatus()
+    }
+
+    private fun updateMediaRangeStatus() {
+        val selection = mediaRangeSelection ?: return
+        val range = selection.highlightedSlots()
+        mediaRangeStatus.text = when {
+            selection.firstTap == null -> activity.getString(R.string.editor_media_range_start)
+            !selection.isComplete -> activity.getString(R.string.editor_media_range_end)
+            else -> activity.getString(R.string.editor_media_range_count,
+                checkNotNull(range).let { (it.last - it.first + 1) / selection.slots })
+        }
+        mediaRangeConfirm.isEnabled = selection.isComplete
+        scoreView.invalidate()
+        mediaTrack.invalidate()
+    }
+
+    private fun finishMediaRangeSelection() {
+        if (mediaRangeSelection == null) return
+        mediaRangeSelection = null
+        for ((view, enabled) in mediaRangeDisabledViews) view.isEnabled = enabled
+        mediaRangeDisabledViews.clear()
+        mediaRangeActions.visibility = View.GONE
+        mediaNormalActions.visibility = View.VISIBLE
+        dialog.setCancelable(true)
+        if (!closed) {
+            updateUndoButton()
+            mediaUpdateUi()
+        }
+    }
+
+    private fun confirmMediaRangeDetection() {
+        val selection = mediaRangeSelection ?: return
+        val clip = editorMedia ?: return
+        if (!selection.isComplete || mediaBusy()) return
+        val range = checkNotNull(selection.highlightedSlots())
+        val first = range.first
+        val end = range.last + 1
+        val bpm = editorBpm
+        val offset = mediaOffsetMs
+        val threshold = mediaThreshold / 1000.0
+        val original = model.notes()
+        finishMediaRangeSelection()
+        mediaRunTask<MediaScoreAnalyzer.Result>(R.string.editor_media_range_analyzing, { check, progress ->
+            java.io.RandomAccessFile(clip.pcm, "r").use {
+                MediaScoreAnalyzer.analyzeRange(it, bpm, selection.slots, offset, threshold, first, end, check, progress)
+            }
+        }) { result ->
+            // Do not pad/replace the rest of the score, even if every detected cell is a rest.
+            val replacement = selection.replace(original, result.exactNotes())
+            editWithUndo {
+                model.restoreNotes(replacement)
+                selected = first
+                scoreView.refresh()
+                syncSelection()
+                updateScrollbar()
+            }
+            Toast.makeText(activity, R.string.editor_media_range_done, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun mediaGenerate() {
+        val clip=editorMedia?:return
+        if(mediaBusy())return
+        stopPlayback()
+        AlertDialog.Builder(activity).setTitle(R.string.editor_media_generate)
+            .setMessage(R.string.editor_media_replace).setNegativeButton(android.R.string.cancel,null)
+            .setPositiveButton(android.R.string.ok){_,_->
+                val bpm=editorBpm;val slots=editingGridSlots;val offset=mediaOffsetMs;val threshold=mediaThreshold/1000.0
+                mediaRunTask<MediaScoreAnalyzer.Result>(R.string.editor_media_analyzing,{check,progress->
+                    java.io.RandomAccessFile(clip.pcm,"r").use{MediaScoreAnalyzer.analyze(it,bpm,slots,offset,threshold,check,progress)}
+                }) { result ->
+                    if(result.cells.none{it>=0}) {Toast.makeText(activity,R.string.editor_media_no_notes,Toast.LENGTH_LONG).show();return@mediaRunTask}
+                    editWithUndo {model.restoreNotes(result.scoreNotes());selected=0;refreshScore()}
+                    timeline.scrollTo(0,0);Toast.makeText(activity,R.string.editor_media_done,Toast.LENGTH_SHORT).show()
+                }
+            }.show()
+    }
+    private inner class EditorMediaTrackView(context:Context):View(context) {
+        private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
+        private var downX = 0f
+        private var downOffset = 0L
+        private var downScrollX = 0
+        private var downLead = 0
+        private var headVisible = false
+        private var panScore = false
+        private var moved = false
+        private fun scale()=staffGamePixelsPerMs(scoreView.beatWidth,editorBpm)
+        private fun origin()=(timeline.left+scoreView.left+scoreView.gameLeadPixels+scoreView.beatLeft(0)-timeline.scrollX).toDouble()
+        override fun onDraw(canvas:Canvas){
+            super.onDraw(canvas)
+            val live = liveRecording
+            val clip = editorMedia
+            if (live == null && clip == null) return
+            val offsetMs = if (live != null) liveRecordingOffsetMs else mediaOffsetMs
+            val durationMs = if (live != null) live.frames / 48.0 else checkNotNull(clip).durationMs.toDouble()
+            val peakCount = live?.peakCount() ?: checkNotNull(clip).peaks.size
+            canvas.drawColor(colors.panel);val zero=origin();val s=scale();val start=zero+offsetMs*s;val end=start+durationMs*s
+            val left=start.coerceIn(0.0,width.toDouble()).toFloat();val right=end.coerceIn(0.0,width.toDouble()).toFloat()
+            val top=dp(16).toFloat();val bottom=(height-dp(17)).toFloat();val center=(top+bottom)/2
+            if(right>left){
+                paint.color=colors.selection;canvas.drawRect(left,0f,right,bottom,paint)
+            }
+            // Extend the score's idle editing selection into the waveform, using
+            // the same aligned slot and scroll origin (not the media offset).
+            if(!gameMode && mediaPreview==null && !playbackRunning){
+                val column=(selected/gridSlots)*gridSlots
+                val range = if (mediaRangeSelection != null) mediaRangeSelection?.highlightedSlots()
+                    else column until column + gridSlots
+                val selectionLeft=(zero+(range?.first ?: 0)*scoreView.beatWidth).toFloat()
+                val selectionRight=(zero+((range?.last ?: -1)+1)*scoreView.beatWidth).toFloat()
+                if(range != null && selectionRight>0f && selectionLeft<width.toFloat()){
+                    paint.color=colors.selection
+                    canvas.drawRect(selectionLeft,0f,selectionRight,bottom,paint)
+                    // The clip background already uses selection; add a theme
+                    // accent tint so the column remains visible over the clip.
+                    paint.color=Color.argb(64,Color.red(blue),Color.green(blue),Color.blue(blue))
+                    canvas.drawRect(selectionLeft,0f,selectionRight,bottom,paint)
+                }
+            }
+            // The media-only tail remains scrollable for alignment, without drawing
+            // fictitious editable bars above it. Keep beat guides on the waveform.
+            if (live == null && s > 0.0 && right > left) {
+                val step = gridSlots
+                val slotWidth = scoreView.beatWidth
+                val first = maxOf(model.size, kotlin.math.ceil((left - zero) / slotWidth).toInt())
+                val last = minOf(mediaDisplaySlots(), kotlin.math.floor((right - zero) / slotWidth).toInt())
+                val firstAligned = ((first + step - 1) / step) * step
+                paint.strokeWidth = 1f
+                for (slot in firstAligned..last step step) {
+                    val x = (zero + slot * slotWidth).toFloat()
+                    paint.color = Color.argb(if (slot % ScoreParser.SLOTS_PER_BAR == 0) 96 else 38,
+                        Color.red(ink), Color.green(ink), Color.blue(ink))
+                    canvas.drawLine(x, 0f, x, bottom, paint)
+                }
+            }
+            if(right>left){
+                for(x in left.toInt() until right.toInt()){
+                    val from=kotlin.math.floor((x-start)/s/20).toInt().coerceIn(0,peakCount)
+                    val to=kotlin.math.ceil((x+1-start)/s/20).toInt().coerceIn(from,peakCount)
+                    val limit = maxOf(to, minOf(from + 1, peakCount))
+                    var peak=0f
+                    if (live != null) peak = live.peakBetween(from, limit)
+                    else { val peaks = checkNotNull(clip).peaks; for(i in from until limit) peak=maxOf(peak,peaks[i]) }
+                    val h=peak*(bottom-top)/2;paint.color=if(x<zero)muted else blue;paint.strokeWidth=1f
+                    canvas.drawLine(x.toFloat(),center-h,x.toFloat(),center+h,paint)
+                }
+                val save=canvas.save();canvas.clipRect(left,0f,right,bottom);paint.color=ink;paint.textSize=dp(12).toFloat()
+                canvas.drawText(if (live != null) activity.getString(R.string.editor_recorded_audio) else checkNotNull(clip).file.name,left+dp(4),dp(13).toFloat(),paint);canvas.restoreToCount(save)
+            }
+            paint.color=ink;paint.strokeWidth=dp(1).toFloat();if(zero in 0.0..width.toDouble())canvas.drawLine(zero.toFloat(),0f,zero.toFloat(),bottom,paint)
+            val cursorSlot = if (mediaPreview != null) mediaPlaybackSlot else if (scoreMediaPreview != null) playbackSlot else null
+            if(cursorSlot!=null){val x=zero+cursorSlot*scoreView.beatWidth;paint.color=blue;paint.strokeWidth=dp(2).toFloat();canvas.drawLine(x.toFloat(),0f,x.toFloat(),bottom,paint)}
+            paint.color=muted;paint.textSize=dp(11).toFloat();canvas.drawText(activity.getString(R.string.editor_media_position,offsetMs),dp(4).toFloat(),height-dp(4).toFloat(),paint)
+        }
+        override fun performClick(): Boolean { super.performClick(); mediaAskOffset(); return true }
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val blocked = !isEnabled || selectionRepeat != null || mediaBusy() || editorMedia == null ||
+                (mediaRangeSelection != null && !mediaPositionLocked)
+            if (blocked) {
+                if (mediaDragging) finishWaveGesture()
+                return false
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downOffset = mediaOffsetMs
+                    mediaScrollToken++
+                    downScrollX = timeline.scrollX
+                    downLead = scoreView.gameLeadPixels
+                    headVisible = origin() + downOffset * scale() >= -1.0
+                    panScore = mediaPositionLocked
+                    moved = false
+                    mediaDragging = true
+                    handler.removeCallbacks(mediaResumeStep)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount == 1) {
+                        val dx = event.rawX - downX
+                        if (abs(dx) >= dp(3)) moved = true
+                        if (moved) {
+                            if (panScore) {
+                                // Scroll the common score/waveform time axis, not the clip offset.
+                                // Pause only automatic viewport following during the gesture.
+                                mediaPanningScore = true
+                                val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
+                                timeline.scrollTo((downScrollX - dx.roundToInt()).coerceIn(0, limit), 0)
+                            } else if (!mediaPositionLocked && mediaRangeSelection == null) {
+                                mediaPanningScore = true
+                                mediaSetOffset(downOffset + (dx / scale()).roundToLong(),
+                                    dragScroll = downScrollX, dragLead = downLead, headVisible = headVisible)
+                            }
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    finishWaveGesture()
+                    if (!moved && mediaRangeSelection == null) performClick()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    finishWaveGesture()
+                    return true
+                }
+            }
+            return true
+        }
+        private fun finishWaveGesture() {
+            mediaDragging = false
+            mediaPanningScore = false
+            if (mediaResumeAt != null) handler.postDelayed(mediaResumeStep, 220L)
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+    }
+
     private fun toggleGamePlay() {
         if (gameRunning) { stopGamePlay(); return }
-        if (closed || !gameMode || gameCapture != null || recorder != null || countInActive) return
+        if (closed || !gameMode || gameCapture != null || recorder != null || countInActive ||
+            gameRouteWarningDialog != null) return
+        if (gameBgm?.audioMissing == true) {
+            Toast.makeText(activity, R.string.training_audio_missing, Toast.LENGTH_LONG).show()
+            return
+        }
         // Save the score as soon as Play is pressed, even if the user then
         // cancels the output warning or microphone permission request.
         if (!saveCurrentGameBgm()) return
-        if (gameBgm?.file?.hasAudio == true && !StaffGameBgmLibrary.hasExternalOutput(activity)) {
-            AlertDialog.Builder(activity).setTitle(R.string.staff_bgm_route_title)
-                .setMessage(R.string.staff_bgm_route_message)
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.staff_bgm_continue) { _, _ -> startGamePlay() }.show()
+        if (RecordingOutputRoute.hasWirelessMediaOutput(activity)) {
+            showGameRouteWarning(R.string.editor_record_wireless_title,
+                R.string.staff_game_wireless_message, R.string.staff_game_wireless_start)
+        } else if ((gameBgm?.audioFile != null || gameBgm?.file?.hasAudio == true) && !StaffGameBgmLibrary.hasExternalOutput(activity)) {
+            showGameRouteWarning(R.string.staff_bgm_route_title,
+                R.string.staff_bgm_route_message, R.string.staff_bgm_continue)
         } else startGamePlay()
+    }
+
+    private fun showGameRouteWarning(title: Int, message: Int, positive: Int) {
+        val warning = AlertDialog.Builder(activity).setTitle(title).setMessage(message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(positive) { _, _ ->
+                if (!closed && gameMode) startGamePlay()
+            }.create()
+        gameRouteWarningDialog = warning
+        warning.setOnDismissListener {
+            if (gameRouteWarningDialog === warning) gameRouteWarningDialog = null
+        }
+        warning.show()
     }
 
     private fun startGamePlay() {
@@ -932,21 +1911,26 @@ class PianoRollEditor(
             preview.silence()
             timeline.scrollTo(0, 0)
             gameTrace.clear()
-            gameRestTrace.clear()
             gameHitEffects.clear()
+            val scoreTargets = DoubleArray(model.size) { model.noteAt(it).frequency ?: 0.0 }
+            val scoredSlots = scoreTargets.count { it > 0.0 }
             gameMatchedSlots = 0.0
             clearGameResult()
+            // One immutable placement for the renderer, score clock and player.
+            val playbackBgm = gameBgm
             val timing = StaffGameTiming(editorBpm, model.size, gameCountInBeats, gameTolerancePercent,
-                bgmOffsetMs = gameBgm?.offsetMs ?: 0L)
+                bgmOffsetMs = playbackBgm?.firstStartMs ?: 0L)
             gameTiming = timing
             gameDisplayedSeconds = 0.0
             gameBgaView.updateFrameReady(false)
-            val wantsVideo = gameBgm?.let { it.file.isVideo && it.bgaTransparency < 100 } == true
+            val wantsVideo = playbackBgm?.let { it.file.isVideo && it.bgaTransparency < 100 } == true
             val surface = if (wantsVideo) gameBgaView.acquireSurface() else null
             if (wantsVideo && surface == null) Toast.makeText(activity,
                 R.string.staff_bga_audio_fallback, Toast.LENGTH_LONG).show()
+            val preparedVideo = gameBgaView.takeVideo(if (surface != null) playbackBgm?.file else null)
             lateinit var capture: StaffGamePitchCapture
             capture = StaffGamePitchCapture(activity.applicationContext, editorBpm, timing,
+                scoreTargets = scoreTargets,
                 onPitch = { from, to, hz ->
                     handler.post {
                         if (!closed && gameRunning && gameCapture === capture)
@@ -958,8 +1942,8 @@ class PianoRollEditor(
                         if (gameCapture === capture) {
                             // Only a naturally completed play produces a result.
                             // All pitch callbacks precede this callback on the UI handler.
-                            if (!closed && gameRunning && error == null) {
-                                val percent = (100.0 * gameMatchedSlots / timing.slotCount).coerceIn(0.0, 100.0)
+                            if (!closed && gameRunning && error == null && scoredSlots > 0) {
+                                val percent = (100.0 * gameMatchedSlots / scoredSlots).coerceIn(0.0, 100.0)
                                 animateGameResult(percent)
                             } else {
                                 clearGameResult()
@@ -975,8 +1959,8 @@ class PianoRollEditor(
                                 Toast.LENGTH_LONG).show()
                         }
                     }
-                }, bgm = gameBgm, noiseThresholdPercent = gameNoiseThresholdPercent,
-                bgaSurface = surface,
+                }, bgm = playbackBgm, noiseThresholdPercent = gameNoiseThresholdPercent,
+                bgaSurface = surface, preparedVideo = preparedVideo,
                 onVideoFrame = { ready -> handler.post {
                     if (!closed && gameRunning && gameCapture === capture) gameBgaView.updateFrameReady(ready)
                 } },
@@ -995,6 +1979,7 @@ class PianoRollEditor(
             scoreViewport.invalidate()
             scoreViewport.postOnAnimation(gameUiStep)
             try { capture.start() } catch (e: Exception) {
+                preparedVideo?.discard()
                 surface?.release()
                 gameCapture = null
                 clearGameResult()
@@ -1020,6 +2005,8 @@ class PianoRollEditor(
     }
 
     private fun stopGamePlay() {
+        gameRouteWarningDialog?.dismiss()
+        gameRouteWarningDialog = null
         gameStartToken++
         if (gameCapture == null && !gameRunning) return
         gameCapture?.stop()
@@ -1050,13 +2037,13 @@ class PianoRollEditor(
     private val handler = Handler(Looper.getMainLooper())
     private var playbackRunning = false
     private var playbackSlot = -1.0
-    // Sample the presented audio position on the display's animation frame,
-    // not on a separate 40 ms timer that can miss the next traversal.
-    // Do not predict audio ahead of its reported playback position.
+    // Read the AudioTrack head on the display frame, just like media preview.
+    // Avoid the audio worker's block-rate position updates and timestamp clamp.
+    // Do not extrapolate beyond the reported playback head.
     private val playbackUiStep = object : Runnable {
         override fun run() {
             if (!playbackRunning || closed) return
-            val position = preview.currentScorePosition()
+            val position = scoreMediaPreview?.position() ?: preview.currentEditorScorePosition()
             if (position != playbackSlot) {
                 val oldX = scoreView.playheadX(playbackSlot)
                 playbackSlot = position
@@ -1078,7 +2065,13 @@ class PianoRollEditor(
         }
     }
 
-    private fun stopPlayback() {
+    private fun stopPlayback(keepSelectionRepeat: Boolean = false) {
+        if (!keepSelectionRepeat) stopSelectionRepeat()
+        mediaStopPreview()
+        val combined = scoreMediaPreview
+        scoreMediaPreview = null
+        combined?.stop()
+        if (::mediaTrack.isInitialized && combined != null) mediaTrack.invalidate()
         if (!playbackRunning) return
         playbackRunning = false
         playbackSlot = -1.0
@@ -1096,8 +2089,8 @@ class PianoRollEditor(
             stopPlayback()
             return
         }
-        if (playbackRunning) stopPlayback()
-        if (closed || countInActive || recorder != null) return
+        stopPlayback()
+        if (closed || countInActive || recorder != null || mediaTask != null) return
         val startBeat = if (fromStart) 0 else selected
         selected = startBeat
         playbackRunning = true
@@ -1107,7 +2100,23 @@ class PianoRollEditor(
         followPlayback()
         updatePlaybackButtons()
         // Establish the start bar and viewport before submitting score audio.
-        preview.startScore(model.notes(), editorBpm, startBeat)
+        val clip = editorMedia
+        if (clip != null && !gameMode) {
+            preview.silence()
+            lateinit var combined: EditorScoreMediaPreview
+            combined = EditorScoreMediaPreview(clip, mediaOffsetMs, model.notes(), editorBpm, startBeat) { error ->
+                handler.post {
+                    if (scoreMediaPreview === combined) {
+                        stopPlayback()
+                        if (error != null) errorToast(error)
+                    }
+                }
+            }
+            scoreMediaPreview = combined
+            combined.start()
+        } else {
+            preview.startScore(model.notes(), editorBpm, startBeat)
+        }
         scoreView.postOnAnimation(playbackUiStep)
     }
     private val colors = UiTheme.palette(activity)
@@ -1120,9 +2129,14 @@ class PianoRollEditor(
     private fun label(value: String, size: Float, color: Int = ink): TextView =
         LocalizedTextView(activity).apply { text = value; textSize = size; setTextColor(color) }
     private fun button(value: String, f: () -> Unit) = LocalizedButton(activity).apply {
-        text = value; isAllCaps = false; setOnClickListener { f() }
+        text = value; isAllCaps = false; setOnClickListener {
+            if (mediaRangeSelection != null && this !== mediaRangeConfirm && this !== mediaRangeCancel) return@setOnClickListener
+            if (selectionRepeat == null || this === mediaRepeatButton || this in repeatEditButtons) f()
+        }
         editButtons.add(this)
     }
+    private fun repeatEditButton(value: String, f: () -> Unit): Button =
+        button(value, f).also { repeatEditButtons.add(it) }
     // Keep insertion/deletion labels on exactly two lines, scaling text down on small screens.
     private fun twoLineButton(value: String, f: () -> Unit): Button = button(value, f).apply {
         gravity = Gravity.CENTER
@@ -1224,7 +2238,7 @@ class PianoRollEditor(
             if (gameCapture != null || travel <= 0f) return
             gameBarFraction = ((x - barWidth / 2f) / travel).coerceIn(0f, 1f)
             invalidate()
-            if (::gameBgmTrack.isInitialized) gameBgmTrack.invalidate()
+            if (::gameBgmTrack.isInitialized) invalidateTrainingTracks()
         }
 
         private fun saveBarPosition() {
@@ -1401,8 +2415,54 @@ class PianoRollEditor(
             scoreSwipeLastX = event.rawX
         }
 
-        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        private var repeatTouchTarget: View? = null
+        private var repeatControlsGesture = false
+
+        private fun dispatchRepeatTouch(event: MotionEvent): Boolean {
+            val surfacePosition = IntArray(2)
+            getLocationOnScreen(surfacePosition)
             if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                fun contains(target: View): Boolean {
+                    val visible = Rect()
+                    val position = IntArray(2)
+                    target.getLocationOnScreen(position)
+                    return target.isEnabled && target.isShown && target.getLocalVisibleRect(visible) &&
+                        visible.contains((surfacePosition[0] + event.x - position[0]).toInt(),
+                            (surfacePosition[1] + event.y - position[1]).toInt())
+                }
+                // Allow vertical navigation to the pitch/rest buttons in the lower
+                // controls panel. All non-edit controls there are disabled.
+                repeatControlsGesture = contains(editorScrolling)
+                // In the pinned region only repeat/edit views receive touches.
+                // Bypass the score's horizontal scrolling and expanded slider hit zones.
+                repeatTouchTarget = if (repeatControlsGesture) null else
+                    listOf(mediaRepeatButton, mediaRedetectLeftButton, mediaRedetectRightButton, scoreView).firstOrNull { contains(it) }
+            }
+            if (repeatControlsGesture) {
+                super.dispatchTouchEvent(event)
+                if (event.actionMasked == MotionEvent.ACTION_UP ||
+                    event.actionMasked == MotionEvent.ACTION_CANCEL) repeatControlsGesture = false
+                return true
+            }
+            repeatTouchTarget?.let { target ->
+                val position = IntArray(2)
+                target.getLocationOnScreen(position)
+                val shifted = MotionEvent.obtain(event)
+                shifted.offsetLocation((surfacePosition[0] - position[0]).toFloat(),
+                    (surfacePosition[1] - position[1]).toFloat())
+                target.dispatchTouchEvent(shifted)
+                shifted.recycle()
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL) repeatTouchTarget = null
+            return true // All other touches are consumed, not forwarded.
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (selectionRepeat != null) return dispatchRepeatTouch(event)
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                repeatTouchTarget = null
+                repeatControlsGesture = false
                 forwardedSlider = null
                 beginScoreSwipeIfInside(event)
                 val surfacePosition = IntArray(2)
@@ -1510,11 +2570,11 @@ class PianoRollEditor(
 
     private fun updateUndoButton() {
         if (::undoButton.isInitialized) {
-            undoButton.isEnabled = undoHistory.isNotEmpty() && recorder == null && !countInActive
+            undoButton.isEnabled = undoHistory.isNotEmpty() && recorder == null && !countInActive && selectionRepeat == null
             undoButton.text = if (undoHistory.isEmpty()) "↶ やり直し" else "↶ やり直し (${undoHistory.size})"
         }
         if (::checkpointButton.isInitialized) {
-            checkpointButton.isEnabled = recorder == null && !countInActive
+            checkpointButton.isEnabled = recorder == null && !countInActive && selectionRepeat == null
         }
     }
 
@@ -1550,7 +2610,7 @@ class PianoRollEditor(
     /** Prevent half-completed mutations: either all changes succeed or restore immediately. */
     private fun editWithUndo(edit: () -> Unit) {
         val previous = snapshot()
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         try {
             edit()
             if (previous.notes != model.notes() || previous.bpm != editorBpm) remember(previous)
@@ -1567,7 +2627,7 @@ class PianoRollEditor(
 
     private fun undo() {
         if (countInActive || recorder != null || undoHistory.isEmpty()) return
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         preview.silence()
         val state = undoHistory.removeLast()
         model.restoreNotes(state.notes)
@@ -1587,21 +2647,25 @@ class PianoRollEditor(
 
     // BPM changes alone do not create entries in the undo history.
     private fun updateTempo(value: Double) {
-        if (gameCapture != null) return
+        if (gameCapture != null || selectionRepeat != null || mediaRangeSelection != null) return
         val next = normalizeScoreBpm(value)
-        if (editorBpm != next) stopPlayback()
+        if (editorBpm != next) {
+            if (mediaPreview != null || mediaResumeAt != null) mediaSuspendForAdjustment() else stopPlayback()
+        }
         editorBpm = next
         if (::gameBgmTrack.isInitialized) {
             gameBgm?.let { setBgmOffset(it.offsetMs) }
             updateBgmLead()
-            gameBgmTrack.invalidate()
+            invalidateTrainingTracks()
         }
+        if (::mediaTrack.isInitialized) mediaUpdateUi()
         if (::tempoLabel.isInitialized) tempoLabel.text = "${formatScoreBpm(editorBpm)} BPM  （タップで数値入力）"
         if (::tempoBar.isInitialized && tempoBar.progress != editorBpm.roundToInt() - ScoreParser.MIN_BPM)
             tempoBar.progress = editorBpm.roundToInt() - ScoreParser.MIN_BPM
     }
 
     private fun askExactTempo() {
+        if (selectionRepeat != null || mediaRangeSelection != null) return
         val field = EditText(activity).apply {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true)
@@ -1640,9 +2704,10 @@ class PianoRollEditor(
                 "■ 録音を停止" else "● 選択位置から録音"
         }
         if (!capturing) activeRecordButton = null
+        if (::mediaTrack.isInitialized) mediaUpdateUi()
     }
 
-    private fun beginCountdown(startBeat: Int, sourceButton: Button) {
+    private fun beginCountdown(startBeat: Int, sourceButton: Button, outputDevice: android.media.AudioDeviceInfo?) {
         if (closed || countInActive || recorder != null || playbackRunning) return
         recordStartBeat = startBeat.coerceIn(0, model.size - 1)
         selected = recordStartBeat
@@ -1660,6 +2725,8 @@ class PianoRollEditor(
         countdownPlayer = CountInClickPlayer(
             context = activity,
             bpm = editorBpm,
+            externalOutput = outputDevice,
+            startSlot = recordStartBeat,
             onCount = { remaining ->
                 if (!closed && countInActive && token == countdownToken) {
                     countdownDisplay.text = remaining.toString()
@@ -1673,7 +2740,7 @@ class PianoRollEditor(
                     countInActive = false
                     countdownDisplay.visibility = View.GONE
                     if (failure == null) {
-                        startMicrophoneCapture()
+                        startMicrophoneCapture(outputDevice)
                     } else {
                         setCaptureUi(false)
                         recordingStatus.text = "カウント音を再生できません: $failure"
@@ -1684,13 +2751,26 @@ class PianoRollEditor(
         ).also { it.start() }
     }
 
-    private fun startMicrophoneCapture() {
+    private fun startMicrophoneCapture(outputDevice: android.media.AudioDeviceInfo?) {
         if (closed) return
         val start = recordStartBeat
+        val audio = try {
+            EditorRecordingPcm(java.io.File.createTempFile("editor_recording_", ".pcm", activity.cacheDir))
+        } catch (e: Exception) {
+            setCaptureUi(false)
+            recordingStatus.text = activity.getString(R.string.editor_media_failed, e.message ?: "")
+            return
+        }
+        val audioOffset = (start * 15000.0 / editorBpm).roundToLong()
+        liveRecording = audio
+        liveRecordingOffsetMs = audioOffset
         val capture = MelodyRecorder(
             bpm = editorBpm,
             maxBeats = (ScoreParser.MAX_BEATS - start) / gridSlots,
             slotsPerCapture = gridSlots,
+            recordingPcm = audio,
+            outputDevice = outputDevice,
+            startSlot = start,
             onBeat = { index, midi ->
                 activity.runOnUiThread {
                     if (closed || recorder !== captureRef) return@runOnUiThread
@@ -1715,9 +2795,26 @@ class PianoRollEditor(
             },
             onDone = { message ->
                 activity.runOnUiThread {
-                    if (closed) return@runOnUiThread
+                    if (closed || liveRecording !== audio) {
+                        audio.file.delete()
+                        return@runOnUiThread
+                    }
+                    // The cache is closed before this callback; replace the previous clip only
+                    // after obtaining a complete, nonempty PCM recording.
+                    liveRecording = null
+                    if (audio.frames > 0 && audio.file.length() == audio.frames * 2L) {
+                        val duration = (audio.frames / 48.0).roundToLong().coerceAtLeast(1L)
+                        val file = StaffGameBgmFile(android.net.Uri.fromFile(audio.file),
+                            activity.getString(R.string.editor_recorded_audio), "", "recording", duration)
+                        val clip = EditorMediaClip(file, audio.file, audio.frames, audio.allPeaks())
+                        editorMedia?.pcm?.delete()
+                        editorMedia = clip
+                        mediaOffsetMs = audioOffset
+                        mediaPositionLocked = false
+                    } else audio.file.delete()
                     // The last completed beat has been posted before this callback.
                     recorder = null
+                    captureRef = null
                     selected = aligned(selected)
                     syncSelection()
                     recordingSnapshot = null
@@ -1731,6 +2828,7 @@ class PianoRollEditor(
         recorder = capture
         recordingSnapshot = snapshot()
         recordingStatus.text = "マイクを準備しています…"
+        mediaUpdateUi()
         capture.start()
         handler.post(recordUiStep)
     }
@@ -1739,17 +2837,37 @@ class PianoRollEditor(
 
     private fun toggleRecording(fromStart: Boolean) {
         if (countInActive || recorder != null) { stopRecording(); return }
-        if (playbackRunning) stopPlayback()
+        if (recordingWarningDialog != null || selectionRepeat != null) return
+        stopPlayback()
+        if (mediaTask != null) return
         val startBeat = if (fromStart) 0 else selected
         val sourceButton = if (fromStart) recordButton else recordFromSelectionButton
         activity.ensureEditorMicrophonePermission {
-            if (closed || recorder != null || countInActive) return@ensureEditorMicrophonePermission
-            beginCountdown(startBeat, sourceButton)
+            if (closed || gameMode || recorder != null || countInActive || recordingWarningDialog != null) return@ensureEditorMicrophonePermission
+            val output = RecordingOutputRoute.select(activity)
+            if (output != null && RecordingOutputRoute.wireless(output.type)) {
+                val warning = AlertDialog.Builder(activity)
+                    .setTitle(R.string.editor_record_wireless_title)
+                    .setMessage(R.string.editor_record_wireless_message)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.editor_record_wireless_start) { _, _ ->
+                        if (!closed && !gameMode && recorder == null && !countInActive)
+                            beginCountdown(startBeat, sourceButton, output)
+                    }.create()
+                recordingWarningDialog = warning
+                warning.setOnDismissListener { if (recordingWarningDialog === warning) recordingWarningDialog = null }
+                warning.show()
+            } else beginCountdown(startBeat, sourceButton, output)
         }
     }
 
     /** Also called by MainActivity.onStop(), so capture never continues in background. */
     fun stopRecording() {
+        recordingWarningDialog?.dismiss()
+        recordingWarningDialog = null
+        if (scoreMediaPreview != null || selectionRepeat != null) stopPlayback()
+        if(activity.isFinishing || activity.isDestroyed) mediaRemove()
+        else { mediaStopPreview();mediaCancelTask() }
         gameRangeDialog?.dismiss()
         gameRangeMonitor?.stop()
         stopGamePlay()
@@ -1768,10 +2886,12 @@ class PianoRollEditor(
     }
 
     private fun syncSelection() {
+        updateSelectionRepeat()
         // Keep the pitch/octave guidance to a single line without implying
         // that the number buttons select the pitch C.
         octaveInfo.text = "音階・音域を指定（現在の音域：$editOctave）"
         scoreView.invalidate()
+        if (::mediaTrack.isInitialized && mediaTrack.visibility == View.VISIBLE) mediaTrack.invalidate()
     }
 
     private fun updateScrollbar() {
@@ -1779,7 +2899,7 @@ class PianoRollEditor(
             if (!::scoreScrollbar.isInitialized) return@post
             val available = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
             scoreScrollbar.max = max(1, available)
-            scoreScrollbar.isEnabled = gameCapture == null && available > 0
+            scoreScrollbar.isEnabled = gameCapture == null && available > 0 && selectionRepeat == null
             scoreScrollbar.progress = timeline.scrollX.coerceIn(0, available)
             updateScrollStatus()
         }
@@ -1790,7 +2910,8 @@ class PianoRollEditor(
     private fun updateScrollStatus() {
         if (!::scrollStatus.isInitialized) return
         val firstVisibleBeat = ((timeline.scrollX - scoreView.gameLeadPixels - scoreView.beatLeft(0)) / scoreView.beatWidth).coerceAtLeast(0)
-        val lastMeasure = model.size / 16
+        // The media may extend the scroll range, but it does not add score measures.
+        val lastMeasure = model.size / ScoreParser.SLOTS_PER_BAR
         val currentMeasure = (firstVisibleBeat / 16 + 1).coerceIn(1, lastMeasure)
         // Avoid repeated text localization, layout and invalidation on every scroll pixel.
         if (currentMeasure != displayedScrollMeasure || lastMeasure != displayedScrollMeasureCount) {
@@ -1799,8 +2920,8 @@ class PianoRollEditor(
             displayedScrollMeasureCount = lastMeasure
         }
         val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
-        val canScrollLeft = gameCapture == null && timeline.scrollX > 0
-        val canScrollRight = gameCapture == null && timeline.scrollX < limit
+        val canScrollLeft = gameCapture == null && timeline.scrollX > 0 && selectionRepeat == null
+        val canScrollRight = gameCapture == null && timeline.scrollX < limit && selectionRepeat == null
         if (::scrollLeftButton.isInitialized && scrollLeftButton.isEnabled != canScrollLeft)
             scrollLeftButton.isEnabled = canScrollLeft
         if (::scrollRightButton.isInitialized && scrollRightButton.isEnabled != canScrollRight)
@@ -1809,7 +2930,7 @@ class PianoRollEditor(
 
     /** Move the visible score by one 4/4 measure without changing the selected beat. */
     private fun scrollByMeasure(direction: Int) {
-        if (gameCapture != null) return
+        if (gameCapture != null || selectionRepeat != null) return
         val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
         val step = scoreView.beatWidth * 16
         val position = (timeline.scrollX + direction * step).coerceIn(0, limit)
@@ -1822,7 +2943,7 @@ class PianoRollEditor(
         if (::gameBgmTrack.isInitialized) {
             gameBgm?.let { setBgmOffset(it.offsetMs) }
             updateBgmLead()
-            gameBgmTrack.invalidate()
+            invalidateTrainingTracks()
         }
         syncSelection()
         updateScrollbar()
@@ -1833,17 +2954,18 @@ class PianoRollEditor(
     // on each UI tick. Clamp at both ends to avoid padding the score.
     private fun followPlayback() {
         if (!playbackRunning || timeline.width <= 0) return
-        val x = scoreView.playheadX(playbackSlot)
+        val x = scoreView.gameLeadPixels + scoreView.playheadX(playbackSlot)
         val limit = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
         val target = (x - timeline.width / 2).coerceIn(0, limit)
-        if (timeline.scrollX != target) timeline.scrollTo(target, 0)
+        if (!mediaPanningScore && timeline.scrollX != target) timeline.scrollTo(target, 0)
         scoreView.invalidate()
+        if (scoreMediaPreview != null && ::mediaTrack.isInitialized) mediaTrack.invalidate()
     }
 
     private fun moveToSelection() {
         timeline.post {
-            if (playbackRunning || gameMode) return@post
-            val left = scoreView.beatLeft(aligned(selected))
+            if (playbackRunning || mediaPreview != null || gameMode || selectionRepeat != null) return@post
+            val left = scoreView.gameLeadPixels + scoreView.beatLeft(aligned(selected))
             val right = left + scoreView.beatWidth * gridSlots
             val start = timeline.scrollX
             when {
@@ -1855,14 +2977,19 @@ class PianoRollEditor(
     }
 
     private fun chooseBeat(step: Int) {
-        stopPlayback()
+        mediaRangeSelection?.let {
+            it.select(aligned(step))
+            updateMediaRangeStatus()
+            return
+        }
+        stopPlayback(keepSelectionRepeat = true)
         selected = aligned(step)
         // Moving the cursor must not change the register for future input.
         syncSelection()
     }
 
     private fun previewIfChanged(before: ScoreNote, after: ScoreNote) {
-        if (before == after) return
+        if (before == after || selectionRepeat != null) return
         if (after.frequency == null) preview.silence()
         else preview.play(after.frequency)
     }
@@ -1872,29 +2999,35 @@ class PianoRollEditor(
      * Beat insertion (which shifts notes) still uses editWithUndo separately.
      */
     private fun setSelectedRest() {
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         if ((selected until selected + gridSlots).any { model.noteAt(it).frequency != null }) {
             model.setRest(selected, gridSlots)
         }
         preview.silence()
         // A rest is an input unit even when the cell was already empty.
-        if (autoAdvanceNotes) advanceToNextBeat(manual = false)
+        if (autoAdvanceNotes && selectionRepeat == null) advanceToNextBeat(manual = false)
         else syncSelection()
     }
 
     private fun choosePitch(pitch: String) {
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         val old = model.noteAt(selected)
         model.setPitch(selected, pitchNames.indexOf(pitch), editOctave, gridSlots)
         previewIfChanged(old, model.noteAt(selected))
         // Keep the chosen octave even when the next beat already has a note.
-        if (autoAdvanceNotes) advanceToNextBeat(manual = false)
+        if (autoAdvanceNotes && selectionRepeat == null) advanceToNextBeat(manual = false)
         else syncSelection()
     }
 
     /** Extend the score by one complete bar only when advancing past its end. */
     private fun advanceToNextBeat(manual: Boolean) {
-        if (manual) stopPlayback()
+        if (manual) stopPlayback(keepSelectionRepeat = true)
+        if (selectionRepeat != null) {
+            // Cursor navigation is allowed, but never append a measure during repeat.
+            selected = (selected + gridSlots).coerceAtMost(model.size - gridSlots)
+            syncSelection()
+            return
+        }
         if (selected + gridSlots >= model.size && model.size + 16 <= ScoreParser.MAX_BEATS) {
             val appendAndSelect = {
                 model.appendRests(16)
@@ -1914,13 +3047,13 @@ class PianoRollEditor(
 
     private fun chooseOctave(value: Int) {
         // Register selector only. Never alter a note until a pitch key is pressed.
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         editOctave = value
         syncSelection()
     }
 
     private fun placePitch(beat: Int, semitone: Int, octave: Int) {
-        stopPlayback()
+        stopPlayback(keepSelectionRepeat = true)
         selected = aligned(beat)
         editOctave = octave.coerceIn(1, 6)
         val before = model.noteAt(selected)
@@ -1974,12 +3107,13 @@ class PianoRollEditor(
         // Flush the selected song in either direction, including edits made in
         // the staff panel, even when Play was never pressed.
         if (!saveCurrentGameBgm()) return
+        gameRouteWarningDialog?.dismiss()
+        gameRouteWarningDialog = null
         gameStartToken++
         if (gameMode) {
             editingBaselineNotes = model.notes()
             editingBaselineBpm = editorBpm
             gameTrace.clear()
-            gameRestTrace.clear()
             clearGameResult()
         }
         stopPlayback()
@@ -1992,6 +3126,7 @@ class PianoRollEditor(
             }
         }
         gameMode = !gameMode
+        mediaCancelTask();mediaUpdateUi()
         updateGameSystemBack()
         gameBgmRequest++
         gameBgmDialog?.dismiss(); gameBgmDialog = null
@@ -2054,6 +3189,7 @@ class PianoRollEditor(
         timeline.post {
             if (closed) return@post
             if (playbackRunning) followPlayback()
+            if (::mediaTrack.isInitialized) mediaTrack.invalidate()
             updateScrollbar()
         }
     }
@@ -2081,6 +3217,10 @@ class PianoRollEditor(
         gamePlayButton = button("▶Play") { toggleGamePlay() }
         gamePlayRow = row(gamePlayButton, height = 48).apply { visibility = View.GONE }
         append(controlsRoot, gamePlayRow, 6)
+        mediaHelpLabel = label(activity.getString(R.string.editor_media_help), 12f, muted).apply {
+            visibility = View.GONE
+        }
+        append(controlsRoot, mediaHelpLabel, 3)
         val tempoRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -2120,6 +3260,19 @@ class PianoRollEditor(
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
+        gameAudioStatus = label("", 13f, ink)
+        append(gameBgaControls, gameAudioStatus, 6)
+        gameAudioChoose = button(activity.getString(R.string.training_audio_choose)) { chooseGameBgm(audioOnly = true) }
+        gameAudioReset = button(activity.getString(R.string.training_audio_reset)) { changeGameAudio(null) }
+        for (control in listOf(gameAudioChoose, gameAudioReset)) {
+            control.setPadding(dp(3), 0, dp(3), 0)
+            control.setSingleLine(true)
+            control.setHorizontallyScrolling(false)
+            control.setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        append(gameBgaControls, row(gameAudioChoose, gameAudioReset, height = 48).apply {
+            isBaselineAligned = false
+        }, 3)
         gameBgaLabel = label(activity.getString(R.string.staff_bga_transparency, 50), 14f, ink)
         append(gameBgaControls, gameBgaLabel, 8)
         gameBgaBar = SeekBar(activity).apply {
@@ -2212,16 +3365,17 @@ class PianoRollEditor(
         }
         scoreView = StaffScoreView(activity, model,
             selectedBeat = { selected },
-            playbackPosition = { if (playbackRunning) playbackSlot else null },
+            playbackPosition = { if (mediaPreview != null) mediaPlaybackSlot else if (playbackRunning) playbackSlot else null },
             gridSlots = { gridSlots },
             editingEnabled = { !gameMode },
+            rangeSelecting = { mediaRangeSelection != null },
+            rangeHighlight = { mediaRangeSelection?.highlightedSlots() },
             gamePitchTrace = { if (gameMode) gameTrace else emptyList() },
-            gameRestTrace = { if (gameMode) gameRestTrace else emptyList() },
             onBeat = { chooseBeat(it) },
             onStaffNote = { beat, natural, octave ->
                 if (!gameMode) placePitch(beat, natural, octave)
             },
-            onHorizontalPan = { pixels -> if (!gameMode) timeline.scrollBy(pixels, 0) })
+            onHorizontalPan = { pixels -> if (!gameMode && selectionRepeat == null) timeline.scrollBy(pixels, 0) })
         timeline.addView(scoreView, android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         gameBgaView = StaffGameBgaView(activity, colors.staffBackground)
@@ -2236,12 +3390,63 @@ class PianoRollEditor(
             visibility = View.GONE
             contentDescription = activity.getString(R.string.staff_bgm_track_description)
         }
-        pinnedScore.addView(gameBgmTrack, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
+        gameAudioTrack = GameBgmTrackView(activity, secondary = true).apply {
+            visibility = View.GONE
+            contentDescription = activity.getString(R.string.training_audio_position)
+        }
+        for (track in listOf(gameBgmTrack, gameAudioTrack))
+            pinnedScore.addView(track, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)))
         updateBgmUi()
+        mediaTrack=EditorMediaTrackView(activity).apply { visibility=View.GONE;contentDescription=activity.getString(R.string.editor_media_drag) }
+        pinnedScore.addView(mediaTrack,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,dp(66)))
+        mediaPlayButton=button(activity.getString(R.string.editor_media_play)){toggleMediaPreview()}
+        mediaRepeatButton=button(activity.getString(R.string.editor_media_repeat_selection)){toggleSelectionRepeat()}
+        mediaGenerateButton=button(activity.getString(R.string.editor_media_generate)){mediaGenerate()}
+        mediaRedetectLeftButton=repeatEditButton(activity.getString(R.string.editor_media_redetect_left)){mediaRedetect(true)}
+        mediaRedetectRightButton=repeatEditButton(activity.getString(R.string.editor_media_redetect_right)){mediaRedetect(false)}
+        mediaRangeButton=button(activity.getString(R.string.editor_media_range)){beginMediaRangeSelection()}
+        mediaRangeConfirm=button(activity.getString(R.string.editor_media_range_confirm)){confirmMediaRangeDetection()}
+        mediaRangeCancel=button(activity.getString(android.R.string.cancel)){finishMediaRangeSelection()}
+        for (b in arrayOf(mediaPlayButton, mediaRepeatButton, mediaGenerateButton, mediaRedetectLeftButton, mediaRedetectRightButton,
+            mediaRangeButton, mediaRangeConfirm, mediaRangeCancel)) {
+            b.minWidth = 0; b.minimumWidth = 0
+            b.setPadding(dp(2), 0, dp(2), 0)
+            b.gravity = Gravity.CENTER
+            b.setSingleLine(true)
+            b.setHorizontallyScrolling(false)
+            b.setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+        }
+        // Auto-sized labels can have different baselines. Keep the button edges aligned.
+        fun mediaButtonRow(vararg buttons: Button) = row(*buttons, height = 40).apply {
+            isBaselineAligned = false
+        }
+        mediaNormalActions=LinearLayout(activity).apply {
+            orientation=LinearLayout.VERTICAL
+            append(this, mediaButtonRow(mediaPlayButton, mediaRepeatButton, mediaGenerateButton))
+            append(this, mediaButtonRow(mediaRedetectLeftButton, mediaRangeButton, mediaRedetectRightButton))
+        }
+        mediaRangeStatus=label("", 12f, blue).apply {
+            gravity = Gravity.CENTER
+            setMinHeight(dp(40))
+            setPadding(dp(2),0,dp(2),0)
+        }
+        mediaRangeActions=LinearLayout(activity).apply {
+            orientation=LinearLayout.VERTICAL
+            visibility=View.GONE
+            append(this,mediaRangeStatus)
+            append(this, mediaButtonRow(mediaRangeCancel, mediaRangeConfirm))
+        }
+        mediaActionRow=LinearLayout(activity).apply {
+            orientation=LinearLayout.VERTICAL
+            visibility=View.GONE
+            append(this,mediaNormalActions)
+            append(this,mediaRangeActions)
+        }
+        append(pinnedScore,mediaActionRow)
         val divisions = listOf("四分音符" to 4, "八分音符" to 2, "十六分音符" to 1)
         fun changeGrid(slots: Int) {
             if (countInActive || recorder != null || gameCapture != null || gridSlots == slots) return
-            stopPlayback()
+            stopPlayback(keepSelectionRepeat = !gameMode)
             if (gameMode) {
                 gameGridSlots = slots
                 editorSettings.edit().putInt("game_grid_slots", slots).apply()
@@ -2251,6 +3456,7 @@ class PianoRollEditor(
             }
             updateGridButtons()
             refreshScore()
+            mediaUpdateUi()
             if (gameMode) scoreViewport.invalidate()
         }
         // All four controls share the same geometry and text layout. Only
@@ -2310,7 +3516,7 @@ class PianoRollEditor(
             progressBackgroundTintList = android.content.res.ColorStateList.valueOf(colors.track)
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser && gameCapture == null) timeline.scrollTo(progress, 0)
+                    if (fromUser && gameCapture == null && selectionRepeat == null) timeline.scrollTo(progress, 0)
                 }
                 override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {}
@@ -2349,11 +3555,19 @@ class PianoRollEditor(
         append(scrollPanel, scrollControls)
         append(pinnedScore, scrollPanel, 1)
         timeline.setOnScrollChangeListener { _, _, _, _, _ ->
+            if (selectionRepeat != null) {
+                val fixed = repeatScrollX.coerceIn(0, (scoreView.scoreRight() - timeline.width).coerceAtLeast(0))
+                if (timeline.scrollX != fixed) {
+                    timeline.scrollTo(fixed, 0)
+                    return@setOnScrollChangeListener
+                }
+            }
             val available = (scoreView.scoreRight() - timeline.width).coerceAtLeast(0)
             val progress = timeline.scrollX.coerceIn(0, available)
             if (scoreScrollbar.progress != progress) scoreScrollbar.progress = progress
             updateScrollStatus()
-            if (gameMode) { scoreViewport.invalidate(); gameBgmTrack.invalidate() }
+            if (gameMode) { scoreViewport.invalidate(); invalidateTrainingTracks() }
+            else if (::mediaTrack.isInitialized) mediaTrack.invalidate()
         }
         timeline.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft) {
@@ -2361,9 +3575,42 @@ class PianoRollEditor(
                 if (playbackRunning) followPlayback()
                 else if (timeline.scrollX > limit) timeline.scrollTo(limit, 0)
                 updateScrollbar()
-                if (gameMode) gameBgmTrack.invalidate()
+                if (gameMode) invalidateTrainingTracks()
+                else if (::mediaTrack.isInitialized) mediaTrack.invalidate()
             }
         }
+        playFromStartButton = button("▶最初から再生") { togglePlayback(fromStart = true) }
+        playFromCurrentButton = button("▶選択位置から再生") { togglePlayback(fromStart = false) }
+        for (b in arrayOf(playFromStartButton, playFromCurrentButton)) {
+            b.setPadding(dp(2), 0, dp(2), 0)
+            b.maxLines = 2
+            b.setAutoSizeTextTypeUniformWithConfiguration(
+                10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP
+            )
+        }
+        mediaLoadButton=button(activity.getString(R.string.editor_media_load)){mediaChoose()}
+        mediaRemoveButton=button(activity.getString(R.string.editor_media_remove)){mediaRemove()}.apply{isEnabled=false}
+        mediaDetails=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+        append(mediaDetails,row(*listOf(-100L,-10L,10L,100L).map{delta->
+            button("${if(delta>0)"+" else ""}$delta ms"){if(!mediaBusy())mediaSetOffset(mediaOffsetMs+delta)}
+                .apply{minWidth=0;minimumWidth=0;setPadding(0,0,0,0);textSize=12f}
+                .also { mediaOffsetButtons.add(it) }
+        }.toTypedArray(),height=38))
+        mediaThresholdLabel=label(activity.getString(R.string.editor_media_threshold,mediaThreshold),13f,blue)
+        append(mediaDetails,mediaThresholdLabel,4)
+        append(mediaDetails,SeekBar(activity).apply{
+            max=99;progress=mediaThreshold-1
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onProgressChanged(bar:SeekBar?,p:Int,fromUser:Boolean){if(fromUser && selectionRepeat == null){mediaThreshold=p+1
+                    mediaThresholdLabel.text=activity.getString(R.string.editor_media_threshold,mediaThreshold)
+                    editorSettings.edit().putInt("media_score_rms_milli",mediaThreshold).apply()}}
+                override fun onStartTrackingTouch(bar:SeekBar?)=Unit
+                override fun onStopTrackingTouch(bar:SeekBar?)=Unit
+            })
+        })
+        append(root,mediaDetails)
+        append(root, row(playFromStartButton, playFromCurrentButton, height = 48), 6)
+        append(root,row(mediaLoadButton,mediaRemoveButton,height=44),6)
         append(root, label("鼻歌・口笛から楽譜を作成（録音した範囲だけ上書き）", 13f, muted), 9)
         recordButton = button("● 先頭から録音") { toggleRecording(fromStart = true) }
         recordFromSelectionButton = button("● 選択位置から録音") {
@@ -2380,16 +3627,6 @@ class PianoRollEditor(
         append(root, countdownDisplay, 3)
         recordingStatus = label("8カウント後に入力音声の音符化が開始されます。", 12f, muted)
         append(root, recordingStatus, 3)
-        playFromStartButton = button("▶最初から再生") { togglePlayback(fromStart = true) }
-        playFromCurrentButton = button("▶選択位置から再生") { togglePlayback(fromStart = false) }
-        for (b in arrayOf(playFromStartButton, playFromCurrentButton)) {
-            b.setPadding(dp(2), 0, dp(2), 0)
-            b.maxLines = 2
-            b.setAutoSizeTextTypeUniformWithConfiguration(
-                10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP
-            )
-        }
-        append(root, row(playFromStartButton, playFromCurrentButton, height = 48), 6)
         append(root, row(
             twoLineButton("休符を挿入\n（後ろを1マスずらす）") {
                 editWithUndo {
@@ -2506,9 +3743,9 @@ class PianoRollEditor(
         ), 4)
 
         append(root, row(
-            button("◀ 前の位置") { chooseBeat((aligned(selected) - gridSlots).coerceAtLeast(0)); moveToSelection() },
-            button("休符") { setSelectedRest() },
-            button("次の位置 ▶") { advanceToNextBeat(manual = true) }, height = 40
+            repeatEditButton("◀ 前の位置") { chooseBeat((aligned(selected) - gridSlots).coerceAtLeast(0)); moveToSelection() },
+            repeatEditButton("休符") { setSelectedRest() },
+            repeatEditButton("次の位置 ▶") { advanceToNextBeat(manual = true) }, height = 40
         ), 4)
 
         // One header serves both the pitch-name and octave controls.
@@ -2517,15 +3754,19 @@ class PianoRollEditor(
         // These number buttons select the octave for the NEXT pitch input only.
         // Existing notes are never rewritten merely by changing this register.
         append(root, row(
-            button("1") { chooseOctave(1) }, button("2") { chooseOctave(2) },
-            button("3") { chooseOctave(3) }, button("4") { chooseOctave(4) },
-            button("5") { chooseOctave(5) }, button("6") { chooseOctave(6) }, height = 38
+            repeatEditButton("1") { chooseOctave(1) }, repeatEditButton("2") { chooseOctave(2) },
+            repeatEditButton("3") { chooseOctave(3) }, repeatEditButton("4") { chooseOctave(4) },
+            repeatEditButton("5") { chooseOctave(5) }, repeatEditButton("6") { chooseOctave(6) }, height = 38
         ), 2)
         autoAdvanceCheck = LocalizedCheckBox(activity).apply {
             text = "音符入力後に次の位置へ自動送り"
             textSize = 14f
             isChecked = autoAdvanceNotes
             setOnCheckedChangeListener { _, enabled ->
+                if (selectionRepeat != null) {
+                    if (isChecked != autoAdvanceNotes) isChecked = autoAdvanceNotes
+                    return@setOnCheckedChangeListener
+                }
                 autoAdvanceNotes = enabled
                 activity.getSharedPreferences("utamaru_editor_settings", Context.MODE_PRIVATE)
                     .edit().putBoolean("auto_advance_notes", enabled).apply()
@@ -2536,7 +3777,7 @@ class PianoRollEditor(
         // Japanese solfege labels for easier recognition. Four columns prevent
         // the longer labels (e.g., F(ファ)#) from clipping on narrow phones.
         fun pitchButton(name: String, japanese: String): Button =
-            button("${name.removeSuffix("#")}($japanese)${if (name.endsWith("#")) "#" else ""}") {
+            repeatEditButton("${name.removeSuffix("#")}($japanese)${if (name.endsWith("#")) "#" else ""}") {
                 choosePitch(name)
             }.apply {
                 textSize = 12f
@@ -2644,6 +3885,12 @@ class PianoRollEditor(
             try {
                 val text = model.toScoreText()
                 ScoreParser.parse(text) // Same validator as playback.
+                // Only explicit Apply commits the per-media session. The microphone
+                // recording is a temporary cache clip, not a reloadable library file.
+                editorMedia?.takeUnless { it.file.volume == "recording" || it.file.key in missingMediaKeys }?.let { clip ->
+                    mediaScoreStore.save(clip.file.key, text, editorBpm, mediaOffsetMs, mediaPositionLocked)
+                    notifyMediaSaved(clip.file)
+                }
                 onSave(text, editorBpm)
                 appliedToMain = true
                 dialog.dismiss()
@@ -2678,14 +3925,19 @@ class PianoRollEditor(
             override fun onBackPressed() {
                 // Legacy Back (Android 12, or a device using key-based Back).
                 // Android 13+ also uses the window's OnBackInvokedDispatcher.
+                if (selectionRepeat != null) return
+                if (mediaRangeSelection != null) { finishMediaRangeSelection(); return }
                 if (gameMode) returnToEditingFromSystemBack() else super.onBackPressed()
             }
         }
+        editorSurface = surface
         dialog.setContentView(surface)
         dialog.setOnDismissListener {
             // Persist edits even on Back / Apply without an intervening Play.
             saveCurrentGameBgm()
             closed = true
+            if (::gameBgaView.isInitialized) gameBgaView.prepareVideo(null)
+            mediaRemove()
             returnToEditingAfterGameStop = false
             updateGameSystemBack()
             gameBgmRequest++
@@ -2723,6 +3975,7 @@ class PianoRollEditor(
         syncSelection()
         updateUndoButton()
         dialog.show()
+        mediaUpdateUi()
         // Set *after* show(): ordinary AlertDialog window width/height caps no longer apply.
         dialog.window?.setLayout(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -2742,8 +3995,9 @@ private class StaffScoreView(
     private val playbackPosition: () -> Double?,
     private val gridSlots: () -> Int,
     private val editingEnabled: () -> Boolean,
+    private val rangeSelecting: () -> Boolean,
+    private val rangeHighlight: () -> IntRange?,
     private val gamePitchTrace: () -> List<StaffGamePitchSpan>,
-    private val gameRestTrace: () -> List<StaffGameRestSpan>,
     private val onBeat: (Int) -> Unit,
     private val onStaffNote: (Int, Int, Int) -> Unit,
     private val onHorizontalPan: (Int) -> Unit
@@ -2828,7 +4082,12 @@ private class StaffScoreView(
         refresh()
         return true
     }
-    fun scoreRight(): Int = gameLeadPixels + beatLeft(model.size) + d(17f).toInt()
+    private var mediaDisplaySlots=0
+    fun updateMediaDisplaySlots(slots:Int) { if(mediaDisplaySlots!=slots){mediaDisplaySlots=slots;refresh()} }
+    // The shared timeline must still reach the end of the media for alignment.
+    // Only the real score model defines the staff, bar numbers and repeat sign.
+    private fun timelineSlots() = maxOf(model.size, mediaDisplaySlots)
+    fun scoreRight(): Int = gameLeadPixels + beatLeft(timelineSlots()) + d(17f).toInt()
     fun refresh() { requestLayout(); invalidate() }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -2856,21 +4115,6 @@ private class StaffScoreView(
         paint.shader = null
         paint.color = color
         c.drawRect(left, top, right, bottom, paint)
-    }
-
-    private fun gradientRect(
-        c: Canvas,
-        left: Float,
-        top: Float,
-        right: Float,
-        bottom: Float,
-        topColor: Int,
-        bottomColor: Int
-    ) {
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(left, top, left, bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
-        c.drawRect(left, top, right, bottom, paint)
-        paint.shader = null
     }
 
     /** Label the first sixteenth slot of each editing column, using the original style. */
@@ -2953,26 +4197,6 @@ private class StaffScoreView(
         }
     }
 
-    // Draw only confirmed silent portions of score rests, behind the staff and grid.
-    // Fade vertically so the fill keeps its current strength at the bottom, but
-    // becomes fully transparent by the top edge.
-    private fun drawGameRestBackground(canvas: Canvas, clip: Rect, top: Float, bottom: Float) {
-        val trace = gameRestTrace()
-        if (trace.isEmpty()) return
-        val origin = beatLeft(0)
-        val firstSlot = (clip.left - origin).toDouble() / beatWidth
-        val lastSlot = (clip.right - origin).toDouble() / beatWidth
-        val topColor = Color.argb(0, 0, 200, 83)
-        val bottomColor = Color.argb(85, 0, 200, 83)
-        for (i in firstVisibleStaffGameRest(trace, firstSlot) until trace.size) {
-            val span = trace[i]
-            if (span.startSlot >= lastSlot) break
-            val left = (origin + maxOf(span.startSlot, firstSlot) * beatWidth).toFloat()
-            val right = (origin + minOf(span.endSlot, lastSlot) * beatWidth).toFloat()
-            if (left < right) gradientRect(canvas, left, top, right, bottom, topColor, bottomColor)
-        }
-    }
-
     private fun drawGameTrace(canvas: Canvas, clip: Rect) {
         val trace = gamePitchTrace()
         if (trace.isEmpty()) return
@@ -3010,6 +4234,11 @@ private class StaffScoreView(
         }
     }
 
+    private fun drawGridLine(canvas: Canvas, x: Float, top: Float, slot: Int) {
+        val quarter = gridSlots() == 1 && slot % ScoreParser.SLOTS_PER_QUARTER == 0
+        line(canvas, x, top, x, scoreHeight - d(10f), colors.track, if (quarter) 0.85f else 0.5f)
+    }
+
     private fun drawStaff(canvas: Canvas, gameFrame: Boolean) {
         val saveCount = canvas.save()
         canvas.scale(1f, verticalScale)
@@ -3017,13 +4246,14 @@ private class StaffScoreView(
         val selected = selectedBeat()
         val playhead = playbackPosition()
         val showEditingCursor = editingEnabled() && playhead == null
+        val rangeMode = rangeSelecting()
+        val highlighted = if (rangeMode) rangeHighlight() else null
         val cursorTop = numberBaseline + d(5f)
         val gridTop = numberBaseline + d(11f)
         // HorizontalScrollView exposes only a small clip of the potentially 16384-slot
         // score. Restrict all per-beat drawing to that clip so editor redraw remains
         // proportional to the viewport rather than the complete song length.
         val clip = canvas.clipBounds
-        if (!editingEnabled()) drawGameRestBackground(canvas, clip, cursorTop, scoreHeight - d(10f))
         // Extend the same note-width grid backwards from score zero. In the
         // idle/review view, restrict it to the actual BGM lead-in (excluding
         // the left label margin). During play, use the signed viewport clip.
@@ -3036,7 +4266,7 @@ private class StaffScoreView(
             if (left <= right) {
                 var x = origin - Math.floorDiv(origin - left, spacing) * spacing
                 while (x <= right) {
-                    line(canvas, x.toFloat(), gridTop, x.toFloat(), scoreHeight - d(10f), colors.track, 0.5f)
+                    drawGridLine(canvas, x.toFloat(), gridTop, (x - origin) / beatWidth)
                     x += spacing
                 }
             }
@@ -3047,11 +4277,15 @@ private class StaffScoreView(
         for (beat in firstVisible until lastVisible) {
             val left = beatLeft(beat).toFloat()
             val cursor = (selected / gridSlots()) * gridSlots()
-            if (showEditingCursor && beat in cursor until cursor + gridSlots()) rect(canvas, left, cursorTop,
-                left + beatWidth, scoreHeight - d(10f), colors.selection)
+            if (showEditingCursor && (if (rangeMode) highlighted?.contains(beat) == true
+                    else beat in cursor until cursor + gridSlots())) {
+                rect(canvas, left, cursorTop, left + beatWidth, scoreHeight - d(10f), colors.selection)
+                if (rangeMode) rect(canvas, left, cursorTop, left + beatWidth, scoreHeight - d(10f),
+                    Color.argb(48, Color.red(blue), Color.green(blue), Color.blue(blue)))
+            }
             if (beat % 16 == 0) text(canvas, "${beat / 16 + 1}", left + d(9f), numberBaseline, 9f, gray)
             if (beat % gridSlots() == 0) {
-                line(canvas, left, gridTop, left, scoreHeight - d(10f), colors.track, 0.5f)
+                drawGridLine(canvas, left, gridTop, beat)
             }
             if (beat > 0 && beat % 16 == 0) {
                 val barX = left
@@ -3061,7 +4295,7 @@ private class StaffScoreView(
         }
         val staffLeft = if (gameFrame) clip.left.toFloat() else max(d(6f), clip.left.toFloat())
         val staffRight = if (gameFrame) clip.right.toFloat() else
-            minOf(beatLeft(model.size).toFloat() + d(8f), clip.right.toFloat())
+            minOf(beatLeft(cols).toFloat() + d(8f), clip.right.toFloat())
         if (staffLeft < staffRight) {
             for (row in 0..4) {
                 line(canvas, staffLeft, trebleTop + row * staffGap, staffRight, trebleTop + row * staffGap, ink, 0.85f)
@@ -3070,7 +4304,7 @@ private class StaffScoreView(
         }
         // End-repeat barline (repeat from the beginning): two dots + thin/thick lines.
         // Space is reserved after the last note so the repeat sign isn't clipped.
-        val endX = beatLeft(model.size).toFloat() + d(8f)
+        val endX = beatLeft(cols).toFloat() + d(8f)
         if (endX + d(2f) >= clip.left && endX - d(14f) <= clip.right) {
             val thinX = endX - d(5f)
             for ((top, bottom) in arrayOf(trebleTop to bottomTreble, bassTop to bottomBass)) {
@@ -3102,12 +4336,12 @@ private class StaffScoreView(
         val selectedColumn = (selected / slots) * slots
         for (beat in firstLabel until minOf(lastVisible, model.size) step slots) {
             drawPitchLabel(canvas, beatLeft(beat).toFloat(), model.noteAt(beat),
-                showEditingCursor && beat == selectedColumn, slots)
+                showEditingCursor && (if (rangeMode) highlighted?.contains(beat) == true else beat == selectedColumn), slots)
         }
         drawGameTrace(canvas, clip)
         // Editing playback follows the audio clock. The game's fixed viewport
         // bar is drawn separately by GameScoreViewport.
-        if (playhead != null && playhead >= 0.0 && playhead < model.size) {
+        if (playhead != null && playhead >= -gameLeadPixels.toDouble()/beatWidth && playhead < cols) {
             val x = playheadX(playhead).toFloat() - 1f
             if (x + 3f >= clip.left && x <= clip.right) {
                 rect(canvas, x, cursorTop, x + 3f, scoreHeight - d(10f), blue)
@@ -3132,7 +4366,7 @@ private class StaffScoreView(
 
     /** Translate vertical drag into semitone changes, not diatonic steps. */
     private fun moveNote(y: Float) {
-        if (!editingEnabled() || downBeat !in 0 until model.size || dragStartMidi < 0) return
+        if (!editingEnabled() || rangeSelecting() || downBeat !in 0 until model.size || dragStartMidi < 0) return
         val offset = ((downY - y) / chromaticStep).roundToInt()
         val attemptedMidi = dragStartMidi + offset
         val nextOverflow = when {
@@ -3173,10 +4407,11 @@ private class StaffScoreView(
                 downX = event.x
                 downY = y
                 lastRawX = event.rawX
-                downSlot = if (event.x >= labelWidth) ((event.x - labelWidth) / beatWidth).toInt() else -1
-                downBeat = if (downSlot in 0 until model.size) beatAt(event.x) else -1
+                val scoreX=event.x-gameLeadPixels
+                downSlot = if (scoreX >= labelWidth) ((scoreX - labelWidth) / beatWidth).toInt() else -1
+                downBeat = if (downSlot in 0 until model.size) beatAt(scoreX) else -1
                 gestureMode = 0
-                dragStartMidi = if (editingEnabled() && downBeat in 0 until model.size) {
+                dragStartMidi = if (editingEnabled() && !rangeSelecting() && downBeat in 0 until model.size) {
                     startPitchMidi(downSlot, downY)
                 } else -1
                 overflowDirection = 0
@@ -3204,7 +4439,10 @@ private class StaffScoreView(
             }
             MotionEvent.ACTION_UP -> {
                 if (gestureMode == 0 && downBeat in 0 until model.size) {
-                    if (y > d(32f) && y < scoreHeight - d(18f)) {
+                    if (rangeSelecting()) {
+                        // The existing upper/lower edge cursor gesture selects boundaries.
+                        if (y <= d(32f) || y >= scoreHeight - d(18f)) onBeat(downBeat)
+                    } else if (y > d(32f) && y < scoreHeight - d(18f)) {
                         val existingY = noteY(model.noteAt(downSlot))
                         if (existingY != null && abs(y - existingY) < d(10f)) {
                             onBeat(downBeat)

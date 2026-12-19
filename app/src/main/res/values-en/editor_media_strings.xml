@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_load">Load media</string>
+    <string name="editor_media_remove">Remove media</string>
+    <string name="editor_media_play">▶ Play media</string>
+    <string name="editor_media_stop">■ Stop media</string>
+    <string name="editor_media_generate">Generate score</string>
+    <string name="editor_media_empty">No audio or video files found</string>
+    <string name="editor_media_failed">Media processing failed: %1$s</string>
+    <string name="editor_media_replace">Replace the current score with notes generated from the media audio? Audio before score zero is excluded.</string>
+    <string name="editor_media_analyzing">Generating score…</string>
+    <string name="editor_media_done">Score generated. Review the result.</string>
+    <string name="editor_media_no_notes">No notes detected. Check the silence threshold and media position.</string>
+    <string name="editor_media_position">Media offset: %1$+d ms</string>
+    <string name="editor_media_drag">Media waveform. Drag horizontally to align; tap to enter an offset.</string>
+    <string name="editor_media_help">Drag the waveform and align the offset and BPM with the metronome. The selected note division is used for score generation.</string>
+    <string name="editor_media_offset_title">Media start position (s)</string>
+    <string name="editor_media_offset_note">Score start is 0 s. Positive values delay the media; negative values start it before the score.</string>
+    <string name="editor_media_threshold">Silence threshold: %1$d×</string>
+    <string name="editor_media_repeat_selection">Repeat selection</string>
+    <string name="editor_media_repeat_stop">■ Stop</string>
+    <string name="editor_media_redetect_left">← Detect pitch</string>
+    <string name="editor_media_redetect_right">Detect pitch →</string>
+    <string name="editor_media_redetect_failed">No pitch detected. The note was not changed.</string>
+    <string name="editor_recorded_audio">Recorded audio</string>
+    <string name="editor_record_wireless_title">Wireless audio connection detected</string>
+    <string name="editor_record_wireless_message">Wireless audio latency may cause the generated score to be out of sync even when you sing along with the metronome.\n\nA wired connection is recommended for accurate score generation.</string>
+    <string name="editor_record_wireless_start">Start recording</string>
+    <string name="editor_media_position_lock">Lock position</string>
+    <string name="editor_media_position_lock_help">While the media position is locked, swipe the waveform left or right to scroll the score.</string>
+    <string name="editor_media_drag_locked">Media waveform. Swipe horizontally to scroll the score; tap to enter an offset.</string>
+    <string name="editor_media_help_locked">While locked, swipe the waveform to scroll the score. Adjust the offset with the ±ms buttons or numeric input. The selected note division is used for score generation.</string>
+    <string name="editor_media_position_invalid">Enter a valid number.</string>
+    <string name="staff_game_wireless_message">Wireless audio latency may affect pitch judgment timing even if you sing along with the media audio or count-in.\n\nA wired connection is recommended for accurate timing.</string>
+    <string name="staff_game_wireless_start">Start training</string>
+    <string name="editor_media_range">Detect pitch in range</string>
+    <string name="editor_media_range_start">Tap the top or bottom edge of the score to select the start.</string>
+    <string name="editor_media_range_end">Scroll if needed, then tap the top or bottom edge to select the end.</string>
+    <string name="editor_media_range_count">Selected: %1$d note divisions (tap another end to adjust).</string>
+    <string name="editor_media_range_confirm">Detect this range</string>
+    <string name="editor_media_range_analyzing">Detecting selected range…</string>
+    <string name="editor_media_range_done">Selected range detection complete.</string>
+</resources>

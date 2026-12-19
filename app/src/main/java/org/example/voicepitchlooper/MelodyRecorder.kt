@@ -11,15 +11,18 @@ import kotlin.math.roundToLong
 
 /**
  * Simple beat-quantized, monophonic pitch capture for humming / whistling.
- * This does NOT record or retain an audio file. It only extracts one note per beat.
+ * Optionally retains the same PCM in an editor cache while extracting one note per cell.
  * Input sample clock, not UI refreshes, determines each beat boundary.
  */
-class MelodyRecorder(
+internal class MelodyRecorder(
     private val bpm: Double,
     private val maxBeats: Int,
     private val slotsPerCapture: Int = 4,
     private val onBeat: (Int, Int?) -> Unit,
-    private val onDone: (String?) -> Unit
+    private val onDone: (String?) -> Unit,
+    private val recordingPcm: EditorRecordingPcm? = null,
+    private val outputDevice: android.media.AudioDeviceInfo? = null,
+    private val startSlot: Int = 0
 ) {
     companion object {
         private const val RATE = 48_000
@@ -32,6 +35,7 @@ class MelodyRecorder(
     @Volatile var progressedBeats = 0.0
         private set
     private var worker: Thread? = null
+    @Volatile private var activeMetronome: RecordingMetronome? = null
 
     fun start() {
         check(worker == null) { "録音は既に開始されています" }
@@ -40,11 +44,12 @@ class MelodyRecorder(
         worker = Thread({ capture() }, "utamaru-melody-capture").apply { start() }
     }
 
-    fun stop() { running = false }
+    fun stop() { running = false; activeMetronome?.stop() }
 
     @SuppressLint("MissingPermission") // MainActivity requests RECORD_AUDIO before starting.
     private fun capture() {
         var microphone: AudioRecord? = null
+        var metronome: RecordingMetronome? = null
         var error: String? = null
         val octaveReview = RecordingOctaveReview()
         try {
@@ -73,10 +78,18 @@ class MelodyRecorder(
             var samplesCaptured = 0L
             var beat = 0
             val pcm = ShortArray(BLOCK)
+            recordingPcm?.open()
+            if (running && outputDevice != null) {
+                metronome = RecordingMetronome(outputDevice, bpm, startSlot)
+                activeMetronome = metronome
+                if (running) metronome.prepare()
+            }
+            if (!running) return
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 "マイク録音を開始できません"
             }
+            if (running) metronome?.start()
             while (running && beat < maxBeats) {
                 val amount = record.read(pcm, 0, pcm.size, AudioRecord.READ_BLOCKING)
                 if (!running) break
@@ -107,6 +120,7 @@ class MelodyRecorder(
                     }
                     if (samplesCaptured == cellEnd) beat++
                 }
+                recordingPcm?.append(pcm, offset)
                 progressedBeats = (samplesCaptured / samplesPerBeat).coerceIn(0.0, maxBeats.toDouble())
             }
             // A cell is committed once its start window is complete. Stopping
@@ -115,8 +129,13 @@ class MelodyRecorder(
             error = "録音エラー: ${e.message ?: e.javaClass.simpleName}"
         } finally {
             running = false
+            metronome?.stop()
+            activeMetronome = null
             try { microphone?.stop() } catch (_: Exception) {}
-            microphone?.release()
+            try { microphone?.release() } catch (_: Exception) {}
+            try { recordingPcm?.finish() } catch (e: Exception) {
+                if (error == null) error = "録音エラー: ${e.message ?: e.javaClass.simpleName}"
+            }
             // All provisional cells have been posted. Only revise completed,
             // bracketed octave mistakes before the final UI callback.
             try {

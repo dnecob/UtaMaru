@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="staff_audio_permission_note">Allow access to music and audio to load audio files.</string>
+  <string name="staff_audio_scanning">Searching for audio files…</string>
+  <string name="staff_audio_folders">Audio files in Download and Music (excluding MIDI)</string>
+  <string name="staff_audio_empty">No audio files found</string>
+  <string name="staff_audio_opening">Checking audio file…</string>
+</resources>

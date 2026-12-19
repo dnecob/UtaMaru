@@ -1,0 +1,7 @@
+<resources>
+    <string name="training_align_title">五線譜編集のメディア開始位置に合わせますか？</string>
+    <string name="training_align_positions">五線譜編集　%1$+d ms\nトレーニング　%2$+d ms</string>
+    <string name="training_align_limit">指定位置は再生範囲外です。「合わせる」を押すと %1$+d ms に調整します。</string>
+    <string name="training_align_apply">合わせる</string>
+    <string name="training_align_keep">そのまま</string>
+</resources>

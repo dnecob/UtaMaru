@@ -409,4 +409,34 @@
     <string name="midi_part_preview_velocity">Apply velocity to preview volume</string>
     <string name="midi_part_preview_desc">Preview / stop %1$s</string>
     <string name="score_tempo_suffix_invalid">Enter a BPM from 10 to 200 after the final @ (e.g. @80.1).</string>
+    <string name="midi_percussion_notice">Ch10 (percussion) plays as accompaniment. Select at least one pitched part.</string>
+    <string name="midi_pitched_required">Select at least one pitched part for voice conversion.</string>
+    <string name="midi_percussion_memory_error">Not enough memory for percussion PCM, or the MIDI is too long. Shorten the playback range or deselect Ch10.</string>
+    <string name="midi_percussion_decode_error">This device could not decode percussion PCM from its MIDI renderer. Deselect Ch10 to play.</string>
+
+    <string name="auto_pitch_range_title">Automatic range setting</string>
+    <string name="auto_pitch_registered">Registered natural voice frequency: %1$.1f Hz</string>
+    <string name="auto_pitch_range_pending">The range is automatically optimized for each score played (including MIDI).</string>
+    <string name="auto_pitch_register_title">Register natural voice frequency</string>
+    <string name="auto_pitch_register_message">Hold a steady note in your normal speaking voice for one second. Tap Start recording to begin after a four-beat count-in.</string>
+    <string name="auto_pitch_reuse_message">Your natural voice frequency is already registered at %1$.1f Hz. Use the registered frequency?</string>
+    <string name="auto_pitch_reuse">Use registered frequency</string>
+    <string name="auto_pitch_reregister">Register again</string>
+    <string name="auto_pitch_record_start">Start recording</string>
+    <string name="auto_pitch_count">Recording starts in %1$d beats</string>
+    <string name="auto_pitch_recording">Recording… (1 second)</string>
+    <string name="auto_pitch_record_failed">Could not detect enough voiced audio. Check microphone permission and record again at a steady pitch.</string>
+    <string name="auto_pitch_no_notes">Cannot calculate the pitch-ratio range: the score has no pitched notes.</string>
+    <string name="auto_pitch_octave_midi_message">The highest note requires %1$.2fx, exceeding the 15x limit. Choose how to start this playback.</string>
+    <string name="auto_pitch_octave_lower_all">Lower all pitched parts by %1$d octave(s) and start (%2$.2fx)</string>
+    <string name="auto_pitch_octave_lower_parts">Lower only over-limit parts and start (%1$.2fx)</string>
+    <string name="auto_pitch_octave_part_no_reduction">  → Cannot lower further within the pitch limits</string>
+    <string name="auto_pitch_octave_parts_header">Parts exceeding the limit (highest note and required ratio)</string>
+    <string name="auto_pitch_octave_part_line">Ch%1$d %2$s (track %3$d): %4$s / %5$.2fx</string>
+    <string name="auto_pitch_octave_title">Pitch ratio exceeds the limit</string>
+    <string name="auto_pitch_octave_message">The highest note requires a pitch ratio of %1$.2fx, exceeding the 15x limit.\n\nLower the score by %2$d octave(s) for this playback only? The required ratio will be %3$.2fx.</string>
+    <string name="auto_pitch_octave_still_over">The existing pitch limits prevent a reduction to 15x or below. Conversion will still be capped at 15x.</string>
+    <string name="auto_pitch_octave_unavailable">The highest note requires %1$.2fx. The score cannot be lowered further within the existing pitch limits. Start with the 15x limit?</string>
+    <string name="auto_pitch_octave_lower">Lower by %1$d octave(s) and start</string>
+    <string name="auto_pitch_octave_keep">Start unchanged (15x limit)</string>
 </resources>

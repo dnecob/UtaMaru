@@ -39,6 +39,8 @@ import java.util.Locale
 class MainActivity : Activity() {
     private lateinit var scoreInput: EditText
     private lateinit var scoreEditorButton: Button
+    private lateinit var scoreCopyButton: Button
+    private lateinit var scoreRestoreButton: Button
     private lateinit var presetStore: ScorePresetStore
     private lateinit var presetButtons: Array<Button>
     private lateinit var savePresetButton: Button
@@ -53,6 +55,7 @@ class MainActivity : Activity() {
     // Retained while this activity lives, even after the editor dialog closes.
     private var editorHistory: PianoRollEditor.HistoryCarry? = null
     private var pendingEditorMicPermission: (() -> Unit)? = null
+    private var pendingStaffAudio: (() -> Unit)? = null
     private var pendingGameMediaPermission: (() -> Unit)? = null
     private lateinit var info: TextView
     private lateinit var inputDetectionInfo: TextView
@@ -81,6 +84,7 @@ class MainActivity : Activity() {
     private var midiPartPreviewPlayer: MidiPartPreviewPlayer? = null
     private var midiLibraryDialog: MidiLibraryDialog? = null
     private val midiSettingsStore by lazy { MidiSettingsStore(this, getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)) }
+    private lateinit var pcUsbCheck: CheckBox
     private lateinit var pcHostInput: EditText
     private var pendingTarget = OutputTarget.ANDROID
     private var pendingDirectMic = false
@@ -111,21 +115,39 @@ class MainActivity : Activity() {
         const val SHORT_GAP_LEGATO_ENABLED = "short_gap_legato_enabled"
         const val GATE_THRESHOLD_PERCENT = "noise_gate_threshold_percent"
         const val SCORE_HIGH_PASS_PERCENT = "score_high_pass_percent"
-        const val DEFAULT_PC_HOST = "127.0.0.1"
+        const val SAVED_PC_USB = "pc_use_usb"
+        const val DEFAULT_PC_PREFIX = "192.168."
+        const val USB_HOST = "127.0.0.1"
         const val REQUEST_MIDI_OPEN = 214
         const val REQUEST_MIDI_LIBRARY_PERMISSION = 215
         const val REQUEST_GAME_MEDIA_PERMISSION = 216
+        const val REQUEST_STAFF_AUDIO = 218
         const val MIDI_LIBRARY_PERMISSION_ASKED = "midi_library_permission_asked"
         const val CPU_AFFINITY_MODE = "cpu_affinity_mode"
         const val MIDI_VELOCITY_VOLUME = "midi_velocity_volume"
+        const val MIDI_PREVIEW_VELOCITY = "midi_preview_velocity"
         const val MIDI_CHORD_PRESENCE_DB = "midi_chord_presence_db"
         // New keys intentionally ignore stale settings from before the range UI was removed.
         const val PITCH_RANGE_MIN = "pitch_range_min_v2"
         const val PITCH_RANGE_MAX = "pitch_range_max_v2"
+        const val AUTO_PITCH_RANGE = "auto_pitch_range"
+        const val AUTO_PITCH_HZ = "auto_pitch_reference_hz"
+        const val REQUEST_AUTO_PITCH_MIC = 217
     }
     private lateinit var pitchRangeSlider: PitchRangeSlider
     private lateinit var pitchRangeLabel: TextView
-    private var pitchRange = PitchRange.DEFAULT
+    private lateinit var pitchRangeDescription: TextView
+    private var pitchRange = PitchRange.DEFAULT // manual range, never overwritten by auto
+    private var autoPitchEnabled = false
+    private var autoPitchHz: Double? = null
+    private var lastAutoRange: PitchRange? = null
+    private lateinit var autoPitchCheck: CheckBox
+    private lateinit var autoPitchStatus: TextView
+    private var autoPitchUpdating = false
+    private var autoPitchDialog: AlertDialog? = null
+    private var autoPitchCount: CountInClickPlayer? = null
+    private var autoPitchCapture: AutoPitchCapture? = null
+    private var autoPitchPermissionPending = false
     private lateinit var originalMonitorCheck: CheckBox
     private lateinit var outputBoostLabel: TextView
     private lateinit var outputBoostSlider: SeekBar
@@ -203,6 +225,9 @@ class MainActivity : Activity() {
                 PitchRange.lowerStep(audioSettings.getFloat(PITCH_RANGE_MIN, 0.5f).toDouble()),
                 PitchRange.upperStep(audioSettings.getFloat(PITCH_RANGE_MAX, 7.0f).toDouble()))
         } catch (_: IllegalArgumentException) { PitchRange.DEFAULT }
+        autoPitchHz = audioSettings.getFloat(AUTO_PITCH_HZ, 0f).toDouble()
+            .takeIf { it.isFinite() && it in 30.0..2100.0 }
+        autoPitchEnabled = audioSettings.getBoolean(AUTO_PITCH_RANGE, false) && autoPitchHz != null
         noiseGateThresholdPercent = audioSettings.getInt(GATE_THRESHOLD_PERCENT, 100)
             .coerceIn(50, 300)
         scoreHighPassPercent = audioSettings.getInt(SCORE_HIGH_PASS_PERCENT, 50)
@@ -222,8 +247,7 @@ class MainActivity : Activity() {
         voiceEngineSpinner.setSelection(index.takeIf { it >= 0 } ?: VoiceEngine.IMPROVED.ordinal)
         if (savedInstanceState == null) restoreLastPreset() else {
             scoreInput.setText(savedInstanceState.getString("ui_score_text", ScoreParser.DEFAULT_SCORE))
-            pcHostInput.setText(savedInstanceState.getString("ui_pc_host",
-                audioSettings.getString(SAVED_PC_HOST, DEFAULT_PC_HOST) ?: DEFAULT_PC_HOST))
+            savedInstanceState.getString("ui_pc_host")?.let { pcHostInput.setText(it) }
             updateBpm(savedInstanceState.getDouble("ui_bpm_decimal", savedInstanceState.getInt("ui_bpm", ScoreParser.DEFAULT_BPM).toDouble()))
             // Old ordinal 4/5 referred to extra Signalsmith variants.
             voiceEngineSpinner.setSelection(
@@ -344,12 +368,31 @@ class MainActivity : Activity() {
         add(root, label("例：D3A3F# GB3G3GF#4E4D4 A3B3C#4D4@80.1（1音=十六分音符、空白=十六分休符、#=半音上、数字=オクターブ、末尾の@以降=BPM）", 13f, color = muted), 5)
         scoreInput = EditText(this).apply {
             setSingleLine(true)
+            // Single-line EditText can impose a 5000-character limit.
+            filters = arrayOf(android.text.InputFilter.LengthFilter(ScoreParser.MAX_BEATS * 4 + 64))
             setText(ScoreParser.DEFAULT_SCORE)
             textSize = 21f
             setSelectAllOnFocus(true)
             setPadding(dp(12), dp(9), dp(12), dp(9))
         }
         add(root, scoreInput, 0)
+        val shareRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+        }
+        fun shareButton(title: Int, action: () -> Unit) = Button(this).apply {
+            setText(title)
+            isAllCaps = false
+            setSingleLine(true)
+            setHorizontallyScrolling(false)
+            setPadding(dp(4), 0, dp(4), 0)
+            setAutoSizeTextTypeUniformWithConfiguration(9, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+            setOnClickListener { if (!active) action() }
+            shareRow.addView(this, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }
+        scoreCopyButton = shareButton(R.string.score_pack, ::copyPackedScore)
+        scoreRestoreButton = shareButton(R.string.score_unpack, ::restorePackedScore)
+        add(root, shareRow, 3)
         scoreEditorButton = LocalizedButton(this).apply {
             text = "♫ 五線譜で楽譜を編集"
             isAllCaps = false
@@ -506,6 +549,26 @@ class MainActivity : Activity() {
         add(root, label("ピッチ変換倍率の範囲", 15f, true).apply {
             includeFontPadding = false
         }, 8)
+        autoPitchCheck = CheckBox(this).apply {
+            text = getString(R.string.auto_pitch_range_title)
+            textSize = 14f
+            isChecked = autoPitchEnabled
+            setOnCheckedChangeListener { _, checked ->
+                if (!autoPitchUpdating) {
+                    if (checked && !active) showAutoPitchEnableChoice()
+                    else {
+                        autoPitchEnabled = false
+                        lastAutoRange = null
+                        getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).edit()
+                            .putBoolean(AUTO_PITCH_RANGE, false).apply()
+                        refreshAutoPitchUi()
+                    }
+                }
+            }
+        }
+        add(root, autoPitchCheck, 1)
+        autoPitchStatus = label("", 12f, color = muted)
+        add(root, autoPitchStatus, 1)
         pitchRangeLabel = label("", 14f, true).apply {
             includeFontPadding = false
         }
@@ -522,7 +585,9 @@ class MainActivity : Activity() {
             }
         }
         add(root, pitchRangeSlider, 0)
-        add(root, label(getString(R.string.pitch_range_slider_desc), 12f, color = muted), 2)
+        pitchRangeDescription = label(getString(R.string.pitch_range_slider_desc), 12f, color = muted)
+        add(root, pitchRangeDescription, 2)
+        refreshAutoPitchUi()
 
         add(root, label("休符の音声出力", 15f, true), 10)
         restModeSpinner = OutlinedSpinner(this).apply {
@@ -608,14 +673,30 @@ class MainActivity : Activity() {
         add(root, startRawAndroid, 5)
 
         add(root, label("PC用マイク（USB / Wi-Fi）", 17f, true), 25)
-        add(root, label("USBでは 127.0.0.1。Wi-FiではPCのIPv4アドレスを指定。先にPC側の受信を開始。", 12f, color = muted), 6)
+        // Only migrate the legacy USB default. Keep explicitly entered addresses.
+        val savedHost = settings.getString(SAVED_PC_HOST, null).orEmpty().trim()
+        val manualHost = savedHost.takeUnless { it == USB_HOST && !settings.contains(SAVED_PC_USB) }.orEmpty()
+        pcUsbCheck = CheckBox(this).apply {
+            text = getString(R.string.pc_use_usb)
+            textSize = 15f
+            isChecked = settings.getBoolean(SAVED_PC_USB, manualHost.isEmpty())
+        }
+        add(root, pcUsbCheck, 6)
+        add(root, label(getString(R.string.pc_wifi_address), 12f, color = muted), 4)
         pcHostInput = EditText(this).apply {
             setSingleLine(true)
-            setText(settings.getString(SAVED_PC_HOST, DEFAULT_PC_HOST) ?: DEFAULT_PC_HOST)
+            setText(manualHost.ifBlank { DEFAULT_PC_PREFIX })
+            setSelection(length())
             textSize = 18f
-            hint = UiLanguage.text(this@MainActivity, "PCの接続先 (例: 192.168.1.10)")
+            hint = getString(R.string.pc_wifi_hint)
+            isEnabled = !pcUsbCheck.isChecked
         }
-        add(root, pcHostInput, 8)
+        add(root, pcHostInput, 4)
+        pcUsbCheck.setOnCheckedChangeListener { _, usb ->
+            pcHostInput.error = null
+            pcHostInput.isEnabled = !active && !usb
+            settings.edit().putBoolean(SAVED_PC_USB, usb).apply()
+        }
         startPcTest = LocalizedButton(this).apply {
             text = "PCへテスト音を送る"
             isAllCaps = false
@@ -772,15 +853,197 @@ class MainActivity : Activity() {
 
     private fun updatePitchRangeLabel() {
         if (::pitchRangeLabel.isInitialized) {
-            pitchRangeLabel.text = String.format(Locale.JAPAN,
-                "現在の範囲：%.2f〜%.2f倍",
-                pitchRange.minimum, pitchRange.maximum)
+            val range = if (autoPitchEnabled) lastAutoRange else pitchRange
+            val pending = range == null
+            // Match the existing annotation style while retaining the numeric range style.
+            pitchRangeLabel.textSize = if (pending) 12f else 14f
+            pitchRangeLabel.setTextColor(if (pending) muted else ink)
+            pitchRangeLabel.setTypeface(pitchRangeLabel.typeface, if (pending) Typeface.NORMAL else Typeface.BOLD)
+            pitchRangeLabel.includeFontPadding = pending
+            pitchRangeLabel.text = if (range == null) getString(R.string.auto_pitch_range_pending)
+            else String.format(Locale.JAPAN, "現在の範囲：%.2f〜%.2f倍", range.minimum, range.maximum)
         }
+    }
+
+    private fun refreshAutoPitchUi() {
+        if (!::autoPitchCheck.isInitialized || !::pitchRangeSlider.isInitialized ||
+            !::pitchRangeDescription.isInitialized) return
+        autoPitchUpdating = true
+        autoPitchCheck.isChecked = autoPitchEnabled || autoPitchDialog != null
+        autoPitchUpdating = false
+        autoPitchCheck.isEnabled = !active && autoPitchDialog == null
+        pitchRangeSlider.isEnabled = !active && !autoPitchEnabled && autoPitchDialog == null
+        val manualVisibility = if (autoPitchEnabled) View.GONE else View.VISIBLE
+        pitchRangeSlider.visibility = manualVisibility
+        pitchRangeDescription.visibility = manualVisibility
+        val displayed = if (autoPitchEnabled) lastAutoRange ?: pitchRange else pitchRange
+        pitchRangeSlider.setRange(displayed.minimum, displayed.maximum)
+        autoPitchStatus.visibility = if (autoPitchEnabled) View.VISIBLE else View.GONE
+        autoPitchStatus.text = autoPitchHz?.let { getString(R.string.auto_pitch_registered, it) }.orEmpty()
+        updatePitchRangeLabel()
+    }
+
+    private fun showAutoPitchEnableChoice() {
+        if (active || autoPitchDialog != null) return
+        val registeredHz = autoPitchHz
+        if (registeredHz == null) {
+            showAutoPitchRegistration()
+            return
+        }
+        var registerAgain = false
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.auto_pitch_register_title)
+            .setMessage(getString(R.string.auto_pitch_reuse_message, registeredHz))
+            .setPositiveButton(R.string.auto_pitch_reuse) { _, _ ->
+                autoPitchEnabled = true
+                lastAutoRange = null
+                getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(AUTO_PITCH_RANGE, true).apply()
+            }
+            .setNeutralButton(R.string.auto_pitch_reregister) { _, _ ->
+                registerAgain = true
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        autoPitchDialog = dialog
+        dialog.setOnDismissListener {
+            if (autoPitchDialog === dialog) {
+                autoPitchDialog = null
+                refreshAutoPitchUi()
+                if (registerAgain && !active && !isFinishing && !isDestroyed) {
+                    showAutoPitchRegistration()
+                }
+            }
+        }
+        dialog.show()
+        refreshAutoPitchUi()
+    }
+
+    private fun showAutoPitchRegistration() {
+        if (active || autoPitchDialog != null) return
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.auto_pitch_register_title)
+            .setMessage(R.string.auto_pitch_register_message)
+            .setPositiveButton(R.string.auto_pitch_record_start, null)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+        autoPitchDialog = dialog
+        dialog.setOnDismissListener {
+            autoPitchCount?.cancel(); autoPitchCount = null
+            autoPitchCapture?.cancel(); autoPitchCapture = null
+            autoPitchPermissionPending = false
+            if (autoPitchDialog === dialog) autoPitchDialog = null
+            refreshAutoPitchUi()
+        }
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (autoPitchCount != null || autoPitchCapture != null || autoPitchPermissionPending) return@setOnClickListener
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                startAutoPitchCount(dialog)
+            } else {
+                autoPitchPermissionPending = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQUEST_AUTO_PITCH_MIC)
+            }
+        }
+        refreshAutoPitchUi()
+    }
+
+    private fun startAutoPitchCount(dialog: AlertDialog) {
+        if (autoPitchDialog !== dialog || active) return
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = false
+        dialog.setMessage(getString(R.string.auto_pitch_count, 4))
+        autoPitchCount = CountInClickPlayer(this, 100.0,
+            onCount = { count ->
+                if (autoPitchDialog === dialog) dialog.setMessage(getString(R.string.auto_pitch_count, count))
+            }, onFinished = { failure ->
+                if (autoPitchDialog === dialog) {
+                    autoPitchCount = null
+                    if (failure != null) autoPitchFailed(dialog)
+                    else {
+                        dialog.setMessage(getString(R.string.auto_pitch_recording))
+                        autoPitchCapture = AutoPitchCapture { hz -> runOnUiThread {
+                            if (autoPitchDialog === dialog) {
+                                autoPitchCapture = null
+                                if (hz == null) autoPitchFailed(dialog)
+                                else {
+                                    autoPitchHz = hz
+                                    autoPitchEnabled = true
+                                    lastAutoRange = null
+                                    getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).edit()
+                                        .putFloat(AUTO_PITCH_HZ, hz.toFloat())
+                                        .putBoolean(AUTO_PITCH_RANGE, true).apply()
+                                    dialog.dismiss()
+                                    Toast.makeText(this, getString(R.string.auto_pitch_registered, hz), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } }.also { it.start() }
+                    }
+                }
+            }, beats = 4).also { it.start() }
+    }
+
+    private fun autoPitchFailed(dialog: AlertDialog) {
+        dialog.setMessage(getString(R.string.auto_pitch_record_failed))
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled = true
     }
 
     private fun updateBpm(value: Double) {
         currentBpm = normalizeScoreBpm(value)
         refreshScoreBpmStatus()
+    }
+
+    private fun copyPackedScore() {
+        val text = scoreInput.text.toString()
+        val code = try {
+            ScoreClipboard.pack(text, currentBpm).also {
+                val expected = if ('@' in text) text else text + "@" + formatScoreBpm(currentBpm)
+                check(ScoreClipboard.unpack(it) == expected)
+            }
+        } catch (e: Exception) {
+            scoreInput.error = getString(R.string.score_pack_invalid)
+            return
+        }
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("UtaMaru", code))
+            Toast.makeText(this, getString(R.string.score_pack_done, text.length, code.length, ScoreClipboard.leadingRests(text)), Toast.LENGTH_LONG).show()
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.score_pack_failed, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun restorePackedScore() {
+        val restored = try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = requireNotNull(clipboard.primaryClip)
+            require(clip.itemCount == 1)
+            ScoreClipboard.unpack(requireNotNull(clip.getItemAt(0).text).toString())
+        } catch (e: Exception) {
+            Toast.makeText(this, R.string.score_unpack_invalid, Toast.LENGTH_LONG).show()
+            return
+        }
+        fun applyScore() {
+            if (active) return
+            scoreInput.setText(restored)
+            // Show the beginning, including silent slots, after import.
+            scoreInput.setSelection(0)
+            scoreInput.scrollTo(0, 0)
+            scoreInput.error = null
+            splitScoreTextTempo(restored).bpm?.let(::updateBpm)
+            currentPresetSlot = null
+            loadedPresetScore = null
+            loadedPresetBpm = null
+            refreshPresetButtons()
+            Toast.makeText(this, getString(R.string.score_unpack_done, ScoreClipboard.leadingRests(restored)), Toast.LENGTH_LONG).show()
+        }
+        if (scoreInput.length() > 0 && hasUnsavedEdits() && scoreInput.text.toString() != restored) {
+            AlertDialog.Builder(this)
+                .setTitle(UiLanguage.text(this, "編集中の変更を破棄しますか？"))
+                .setMessage(R.string.score_unpack_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.score_unpack) { _, _ -> applyScore() }
+                .show()
+        } else applyScore()
     }
 
     private fun refreshScoreBpmStatus() {
@@ -826,9 +1089,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyPreset(slot: Int, item: SavedScorePreset) {
-        scoreInput.setText(item.scoreText)
-        scoreInput.setSelection(item.scoreText.length)
-        updateBpm(item.bpm)
+        showScoreWithTempo(item.scoreText, item.bpm)
         currentPresetSlot = slot
         loadedPresetScore = item.scoreText
         loadedPresetBpm = item.bpm
@@ -902,9 +1163,7 @@ class MainActivity : Activity() {
                 val stored = SavedScorePreset(name, score, bpm)
                 if (presetStore.save(slot, stored)) {
                     // The saved text uses complete measures, including trailing rests.
-                    scoreInput.setText(score)
-                    scoreInput.setSelection(score.length)
-                    updateBpm(bpm)
+                    showScoreWithTempo(score, bpm)
                     currentPresetSlot = slot
                     loadedPresetScore = score
                     loadedPresetBpm = bpm
@@ -912,6 +1171,14 @@ class MainActivity : Activity() {
                     Toast.makeText(this, UiLanguage.text(this, "${name}を${slot + 1}番に保存しました"), Toast.LENGTH_LONG).show()
                 } else Toast.makeText(this, UiLanguage.text(this, "保存できませんでした"), Toast.LENGTH_LONG).show()
             }.show()
+    }
+
+    private fun showScoreWithTempo(notes: String, bpm: Double) {
+        // Preserve every rest before the suffix, including trailing spaces.
+        val text = notes + "@" + formatScoreBpm(bpm)
+        scoreInput.setText(text)
+        scoreInput.setSelection(text.length)
+        updateBpm(bpm)
     }
 
     private fun openGraphicalEditor() {
@@ -927,12 +1194,7 @@ class MainActivity : Activity() {
             source = parsed,
             initialBpm = currentBpm,
             onSave = { scoreText, updatedBpm ->
-                // Only the editor's explicit Apply action reaches this callback.
-                // Keep trailing rest spaces before the tempo suffix.
-                val textWithTempo = "$scoreText@${formatScoreBpm(updatedBpm)}"
-                scoreInput.setText(textWithTempo)
-                scoreInput.setSelection(textWithTempo.length)
-                updateBpm(updatedBpm)
+                showScoreWithTempo(scoreText, updatedBpm)
             },
             carriedHistory = editorHistory,
             onHistorySaved = { state -> editorHistory = state }
@@ -1275,9 +1537,14 @@ class MainActivity : Activity() {
     private fun showSavedMidiSettings(target: OutputTarget,
                                       initialShift: Int = midiOctaveShift) {
         val source = midiSource ?: return
+        if (source.parts.none { it.id in midiChosenParts && it.channel != 9 }) {
+            // A saved draft may contain only drums, or no parts at all.
+            // Keep it editable without allowing it to enter playback settings.
+            chooseMidiParts(target, source, midiUri, midiFileName)
+            return
+        }
         showMidiSettings(target, source, midiUri, midiFileName, midiChosenParts,
-            initialShift, midiBoostedParts, midiPartBoostDb, savedMidiLoop(source),
-            midiSettingsStore.find(midiUri)?.settings, fromPartSelection = false)
+            initialShift, midiBoostedParts, midiPartBoostDb, savedMidiLoop(source))
     }
 
     private fun midiLibraryPermission(): String =
@@ -1286,6 +1553,15 @@ class MainActivity : Activity() {
 
     private fun hasMidiLibraryPermission(): Boolean =
         checkSelfPermission(midiLibraryPermission()) == PackageManager.PERMISSION_GRANTED
+
+    internal fun ensureStaffAudioPermission(onGranted: () -> Unit) {
+        if (StaffGameBgmLibrary.canReadAudio(this)) {
+            onGranted()
+            return
+        }
+        pendingStaffAudio = onGranted
+        requestPermissions(arrayOf(midiLibraryPermission()), REQUEST_STAFF_AUDIO)
+    }
 
     internal fun ensureGameMediaPermission(onGranted: () -> Unit) {
         val missing = mutableListOf<String>()
@@ -1442,12 +1718,17 @@ class MainActivity : Activity() {
             setPadding(dp(14), dp(6), dp(14), dp(4))
         }
         var boostDb = preferredBoostDb.coerceIn(MidiScore.MIN_BOOST_DB, MidiScore.MAX_BOOST_DB)
+        var nextButton: Button? = null
+        fun hasPitchedSelection() = chosenSource.parts.indices.any { index ->
+            states[index] != 0 && chosenSource.parts[index].channel != 9
+        }
         val refreshChecks = mutableListOf<() -> Unit>()
         val previewButtons = mutableListOf<Button>()
         val previewVelocityCheck = CheckBox(this).apply {
             setText(R.string.midi_part_preview_velocity)
             textSize = 14f
-            isChecked = true
+            isChecked = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
+                .getBoolean(MIDI_PREVIEW_VELOCITY, true)
             setPadding(dp(14), 0, dp(14), 0)
         }
         val boostColor = if (UiTheme.isDark(this)) Color.rgb(255, 100, 100) else Color.rgb(210, 40, 40)
@@ -1523,6 +1804,7 @@ class MainActivity : Activity() {
             fun cycleCheck() {
                 states[index] = (states[index] + 1) % 3
                 updateCheck()
+                nextButton?.isEnabled = hasPitchedSelection()
                 boost.removeCallbacks(hideBoost)
                 boost.visibility = if (states[index] == 2) View.VISIBLE else View.INVISIBLE
                 if (states[index] == 2) boost.postDelayed(hideBoost, 1000L)
@@ -1630,6 +1912,10 @@ class MainActivity : Activity() {
                 setPadding(dp(14), dp(6), dp(14), 0)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
+            if (chosenSource.parts.any { it.channel == 9 }) addView(label(getString(R.string.midi_percussion_notice), 12f, color = muted).apply {
+                setPadding(dp(14), dp(4), dp(14), 0)
+            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(boostControls, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(previewVelocityCheck, LinearLayout.LayoutParams(
@@ -1637,48 +1923,67 @@ class MainActivity : Activity() {
             addView(scroll, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight))
         }
-        AlertDialog.Builder(this)
+        fun snapshotParts(): MidiFileSettings {
+            val chosen = chosenSource.parts.filterIndexed { index, _ -> states[index] != 0 }
+                .mapTo(linkedSetOf()) { it.id }
+            val boosted = chosenSource.parts.filterIndexed { index, _ -> states[index] == 2 }
+                .mapTo(linkedSetOf()) { it.id }
+            return MidiFileSettings.forPartSelection(saved, chosenSource, filename, chosen,
+                boosted, preferredOctaveShift, boostDb)
+        }
+        var partSavedOnExit = false
+        fun savePartsOnExit(): MidiFileSettings {
+            val snapshot = snapshotParts()
+            if (!partSavedOnExit) {
+                getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(MIDI_PREVIEW_VELOCITY, previewVelocityCheck.isChecked).apply()
+                saveMidiSelection(chosenSource, uri, snapshot)
+                partSavedOnExit = true
+            }
+            return snapshot
+        }
+        val partDialog = AlertDialog.Builder(this)
             .setTitle(UiLanguage.text(this, "MIDI再生パートを選択"))
             .setView(content)
-            .setOnDismissListener { stopMidiPartPreview() }
-            .setNegativeButton(UiLanguage.text(this, "キャンセル"), null)
+            .setOnCancelListener { savePartsOnExit() }
+            .setOnDismissListener {
+                if (!partSavedOnExit) savePartsOnExit()
+                stopMidiPartPreview()
+            }
+            .setNegativeButton(UiLanguage.text(this, "キャンセル")) { _, _ -> savePartsOnExit() }
             .setPositiveButton(R.string.midi_octave_loop_next) { _, _ ->
-                val chosen = chosenSource.parts.filterIndexed { index, _ -> states[index] != 0 }
-                    .mapTo(linkedSetOf()) { it.id }
-                val boosted = chosenSource.parts.filterIndexed { index, _ -> states[index] == 2 }
-                    .mapTo(linkedSetOf()) { it.id }
+                val snapshot = savePartsOnExit()
+                val chosen = snapshot.parts
+                val boosted = snapshot.boosted
                 try {
-                    require(chosen.none { id -> chosenSource.parts.first { it.id == id }.channel == 9 }) {
-                        "ドラムCh10は音程変換の対象外です。選択から外してください"
-                    }
+                    require(hasPitchedSelection()) { getString(R.string.midi_pitched_required) }
                     // Validate selected parts at original pitch before opening octave settings.
                     chosenSource.prepare(chosen, restMode, boostedParts = boosted, boostDb = boostDb)
                     showMidiSettings(target, chosenSource, uri, filename, chosen,
-                        preferredOctaveShift, boosted, boostDb,
-                        MidiFileSettings.initialLoop(saved, chosenSource, chosen),
-                        saved, fromPartSelection = true)
+                        snapshot.shift, boosted, snapshot.boostDb, snapshot.loop)
                 } catch (e: Exception) {
                     AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIパートの確認"))
                         .setMessage(UiLanguage.text(this, e.message ?: "パートを選択できませんでした"))
                         .setPositiveButton(UiLanguage.text(this, "パート選択に戻る")) { _, _ ->
                             chooseMidiParts(target, chosenSource, uri, filename,
-                                saved, preferredOctaveShift, chosen, boosted, boostDb)
+                                snapshot, snapshot.shift, chosen, boosted, snapshot.boostDb)
                         }
                         .setOnCancelListener {
                             chooseMidiParts(target, chosenSource, uri, filename,
-                                saved, preferredOctaveShift, chosen, boosted, boostDb)
+                                snapshot, snapshot.shift, chosen, boosted, snapshot.boostDb)
                         }
                         .show()
                 }
             }
             .show()
+        nextButton = partDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        nextButton?.isEnabled = hasPitchedSelection()
     }
 
     /** One settings screen for both newly selected and previously saved MIDI files. */
     private fun showMidiSettings(target: OutputTarget, source: MidiScore, uri: Uri?,
                                  filename: String, chosen: Set<Int>, initialShift: Int,
-                                 boosted: Set<Int>, boostDb: Int, initialLoop: MidiLoop?,
-                                 saved: MidiFileSettings?, fromPartSelection: Boolean) {
+                                 boosted: Set<Int>, boostDb: Int, initialLoop: MidiLoop?) {
         val octaveSpinner = createMidiOctaveSpinner(initialShift)
         val controls = MidiLoopControls(source, chosen, initialLoop) { octaveSpinner.selectedItemPosition - 2 }
         octaveSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
@@ -1706,55 +2011,79 @@ class MainActivity : Activity() {
             .setTitle(UiLanguage.text(this, "MIDIの設定"))
             .setView(panel)
             .create()
-        val actions = mutableListOf<Pair<String, () -> Unit>>()
-        actions.add((if (fromPartSelection) "パート選択に戻る" else "パートを選び直す") to {
-            dialog.dismiss()
-            chooseMidiParts(target, source, uri, filename, saved,
-                octaveSpinner.selectedItemPosition - 2, chosen, boosted, boostDb)
-        })
-        if (!fromPartSelection) {
-            actions.add("別のMIDIを選択" to {
-                dialog.dismiss()
-                openMidiFile()
-            })
+        var settingsSavedOnExit = false
+        fun currentShift() = octaveSpinner.selectedItemPosition.takeIf { it in 0..2 }
+            ?.let { it - 2 } ?: initialShift
+        fun saveSettingsOnExit(compiled: MidiPlaybackPlan? = null): MidiFileSettings {
+            val snapshot = MidiFileSettings(filename, chosen, boosted.intersect(chosen),
+                currentShift(), controls.selection(), boostDb = boostDb)
+            if (!settingsSavedOnExit) {
+                saveMidiSelection(source, uri, snapshot, compiled)
+                settingsSavedOnExit = true
+            }
+            return snapshot
         }
+        val actions = mutableListOf<Pair<String, () -> Unit>>()
+        actions.add("パートを選び直す" to {
+            val snapshot = saveSettingsOnExit()
+            controls.stop()
+            dialog.dismiss()
+            chooseMidiParts(target, source, uri, filename, snapshot)
+        })
+        actions.add("別のMIDIを選択" to {
+            saveSettingsOnExit()
+            controls.stop()
+            dialog.dismiss()
+            openMidiFile()
+        })
         actions.add("この設定で開始" to {
             try {
-                val shift = octaveSpinner.selectedItemPosition - 2
+                val shift = currentShift()
                 val loop = controls.selection()
                 val compiled = source.prepare(chosen, restMode, shift, boosted, loop, boostDb)
+                saveSettingsOnExit(compiled)
                 controls.stop()
                 dialog.dismiss()
-                saveAndStartMidi(target, source, uri, filename, chosen, shift, boosted, boostDb, compiled, loop)
+                startPreparedMidi(target)
             } catch (e: Exception) {
                 Toast.makeText(this, UiLanguage.text(this, e.message ?: getString(R.string.midi_library_open_error)), Toast.LENGTH_LONG).show()
             }
         })
         addMidiSettingsActions(panel, actions)
-        dialog.setOnDismissListener { controls.stop() }
+        dialog.setOnCancelListener { saveSettingsOnExit() }
+        dialog.setOnDismissListener {
+            if (!settingsSavedOnExit) saveSettingsOnExit()
+            controls.stop()
+        }
         dialog.show()
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
     }
 
-    private fun saveAndStartMidi(target: OutputTarget, source: MidiScore, uri: Uri?,
-                                 filename: String, chosen: Set<Int>, shift: Int,
-                                 boosted: Set<Int>, boostDb: Int,
-                                 compiled: MidiPlaybackPlan, loop: MidiLoop?) {
-        midiLoop = loop
-        legacyMidiLoopBars = null
+    /** Save the editable selection independently of starting conversion. A newly
+     * opened percussion-only/empty draft is saved per file but does not replace
+     * the last active MIDI. An invalid draft for the current file is editable
+     * again through part selection, never through Start. */
+    private fun saveMidiSelection(source: MidiScore, uri: Uri?, settings: MidiFileSettings,
+                                  compiled: MidiPlaybackPlan? = null) {
+        val hasPitched = source.parts.any { it.id in settings.parts && it.channel != 9 }
+        val currentUri = midiUri
+        val sameSelection = source === midiSource || (uri != null && currentUri != null &&
+            (uri == currentUri || MidiLibrary.sameFile(this, currentUri, uri)))
+        val makeLast = hasPitched || sameSelection
+        if (uri != null) midiSettingsStore.save(uri, settings, makeLast = makeLast)
+        if (!makeLast) return
+        midiLoop = settings.loop
+        legacyMidiLoopBars = settings.legacyBars
         midiSource = source
         midiUri = uri
-        midiFileName = filename
+        midiFileName = settings.filename
         midiPlan = compiled
-        midiPlanRestMode = restMode
-        midiPlanOctaveShift = shift
-        midiChosenParts = chosen
-        midiOctaveShift = shift
-        midiBoostedParts = boosted.toSet()
-        midiPartBoostDb = boostDb
-        if (uri != null) midiSettingsStore.save(uri,
-            MidiFileSettings(filename, chosen, boosted.intersect(chosen), shift, loop, boostDb = boostDb))
-        startPreparedMidi(target)
+        midiPlanRestMode = if (compiled != null) restMode else null
+        midiPlanOctaveShift = if (compiled != null) settings.shift else null
+        midiChosenParts = settings.parts.toSet()
+        midiOctaveShift = settings.shift
+        midiBoostedParts = settings.boosted.intersect(settings.parts)
+        midiPartBoostDb = settings.boostDb
     }
 
     private fun startPreparedMidi(target: OutputTarget, shift: Int = midiOctaveShift) {
@@ -1861,6 +2190,22 @@ class MainActivity : Activity() {
         requestCode: Int, permissions: Array<out String>, grantResults: IntArray
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_AUTO_PITCH_MIC) {
+            val pending = autoPitchPermissionPending
+            autoPitchPermissionPending = false
+            if (pending) autoPitchDialog?.let { dialog ->
+                if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) startAutoPitchCount(dialog)
+                else autoPitchFailed(dialog)
+            }
+            return
+        }
+        if (requestCode == REQUEST_STAFF_AUDIO) {
+            val callback = pendingStaffAudio
+            pendingStaffAudio = null
+            if (StaffGameBgmLibrary.canReadAudio(this)) callback?.invoke()
+            else Toast.makeText(this, R.string.staff_audio_permission_note, Toast.LENGTH_LONG).show()
+            return
+        }
         if (requestCode == REQUEST_GAME_MEDIA_PERMISSION) {
             val callback = pendingGameMediaPermission
             pendingGameMediaPermission = null
@@ -1898,10 +2243,12 @@ class MainActivity : Activity() {
     }
 
     private fun begin(voiceMode: Boolean, target: OutputTarget,
-                      directMic: Boolean = false, midiMode: Boolean = false) {
-        if (active) return
-        val selectedMidi = if (midiMode) midiPlan ?: error("MIDIの再生パートを選択してください") else null
-        val score = if (directMic) emptyList() else if (selectedMidi != null) ScoreParser.parse("C4")
+                      directMic: Boolean = false, midiMode: Boolean = false,
+                      confirmedAutoOctavesDown: Int? = null,
+                      confirmedAutoPartOctavesDown: Map<Int, Int>? = null) {
+        if (active || stoppingAudio) return
+        var selectedMidi = if (midiMode) midiPlan ?: error("MIDIの再生パートを選択してください") else null
+        var score = if (directMic) emptyList() else if (selectedMidi != null) ScoreParser.parse("C4")
                     else try { parseMainScore() }
                     catch (e: Exception) {
                         scoreInput.error = UiLanguage.text(this, e.message.orEmpty())
@@ -1911,13 +2258,156 @@ class MainActivity : Activity() {
         val voiceEngine = if (selectedMidi != null) VoiceEngine.IMPROVED else
             VoiceEngine.entries[voiceEngineSpinner.selectedItemPosition.coerceIn(0, VoiceEngine.entries.lastIndex)]
         val gate = noiseGateCheck.isChecked
-        val pcHost = pcHostInput.text.toString().trim()
+        val useUsb = pcUsbCheck.isChecked
+        val pcHost = if (useUsb) USB_HOST else pcHostInput.text.toString().trim()
+        if (target == OutputTarget.PC && !useUsb && (pcHost.isBlank() || pcHost == DEFAULT_PC_PREFIX)) {
+            pcHostInput.requestFocus()
+            pcHostInput.error = getString(R.string.pc_wifi_required)
+            return
+        }
         try {
+            if (autoPitchDialog != null) return
+            val effectiveRange = if (autoPitchEnabled && voiceMode && !directMic) {
+                val bounds = if (selectedMidi != null) {
+                    midiSource?.selectedPitchBounds(midiChosenParts, midiOctaveShift)
+                } else {
+                    val pitches = score.mapNotNull { it.frequency }
+                    if (pitches.isEmpty()) null else pitches.minOrNull()!! to pitches.maxOrNull()!!
+                }
+                if (bounds == null) {
+                    showMonitorError(getString(R.string.auto_pitch_no_notes))
+                    return
+                }
+                val referenceHz = requireNotNull(autoPitchHz)
+                val requiredUpper = AutoPitchRange.requiredUpper(referenceHz, bounds.second)
+                // Stay inside the existing score octave range and the MIDI octave setting (-2..0).
+                val maxDown = if (selectedMidi != null) {
+                    var allowed = (midiOctaveShift + 2).coerceAtLeast(0)
+                    val lowestMidiHz = 440.0 * Math.pow(2.0, -69.0 / 12.0)
+                    while (allowed > 0 && AutoPitchRange.loweredHz(bounds.first, allowed) < lowestMidiHz * (1.0 - 1e-10)) allowed--
+                    allowed
+                } else score.filter { it.frequency != null }.minOf { it.label.last().digitToInt() - 1 }
+                if (confirmedAutoOctavesDown == null && confirmedAutoPartOctavesDown == null && requiredUpper > 15.0) {
+                    val down = AutoPitchRange.suggestedDownOctaves(referenceHz, bounds.second, maxDown)
+                    if (selectedMidi != null) {
+                        val source = requireNotNull(midiSource)
+                        val partBounds = source.selectedPartPitchBounds(midiChosenParts, midiOctaveShift)
+                        val partDown = AutoPitchRange.suggestedMidiPartDown(referenceHz, partBounds, midiOctaveShift)
+                        val overLimitParts = partBounds.mapNotNull { partBounds ->
+                            val ratio = AutoPitchRange.requiredUpper(referenceHz, partBounds.highHz)
+                            if (ratio <= 15.0) null else {
+                                val part = partBounds.part
+                                val note = MidiPlaybackNote(0, partBounds.highPitch, 0L, 0L)
+                                val reduction = partDown[part.id] ?: 0
+                                val line = getString(R.string.auto_pitch_octave_part_line,
+                                    part.channel + 1, part.name, part.track + 1, note.label, ratio)
+                                if (reduction > 0) line
+                                else line + "\n" + getString(R.string.auto_pitch_octave_part_no_reduction)
+                            }
+                        }
+                        val partDetails = "\n\n" + getString(R.string.auto_pitch_octave_parts_header) +
+                            "\n" + overLimitParts.joinToString("\n")
+                        val actions = ArrayList<Pair<String, () -> Unit>>()
+                        if (down > 0) {
+                            val after = AutoPitchRange.requiredUpper(referenceHz, AutoPitchRange.loweredHz(bounds.second, down))
+                            val caption = getString(R.string.auto_pitch_octave_lower_all, down, after) +
+                                if (after > 15.0) "\n" + getString(R.string.auto_pitch_octave_still_over) else ""
+                            actions.add(caption to {
+                                begin(voiceMode, target, directMic, midiMode, down)
+                            })
+                        }
+                        if (partDown.isNotEmpty()) {
+                            val shifted = requireNotNull(source.selectedPitchBounds(midiChosenParts, midiOctaveShift, partDown))
+                            val after = AutoPitchRange.requiredUpper(referenceHz, shifted.second)
+                            val caption = getString(R.string.auto_pitch_octave_lower_parts, after) +
+                                if (after > 15.0) "\n" + getString(R.string.auto_pitch_octave_still_over) else ""
+                            actions.add(caption to {
+                                begin(voiceMode, target, directMic, midiMode, confirmedAutoPartOctavesDown = partDown)
+                            })
+                        }
+                        actions.add(getString(R.string.auto_pitch_octave_keep) to {
+                            begin(voiceMode, target, directMic, midiMode, 0)
+                        })
+                        val content = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setPadding(dp(20), dp(12), dp(20), dp(8))
+                            addView(label(getString(R.string.auto_pitch_octave_midi_message, requiredUpper) + partDetails, 15f))
+                        }
+                        val scroll = ScrollView(this).apply { addView(content) }
+                        // The settings screen saved the current MIDI before calling begin().
+                        // Return to part selection with that original (not auto-transposed) snapshot.
+                        val selection = MidiFileSettings(midiFileName, midiChosenParts,
+                            midiBoostedParts, midiOctaveShift, midiLoop, legacyMidiLoopBars,
+                            boostDb = midiPartBoostDb)
+                        val uri = midiUri
+                        val returnToParts = {
+                            chooseMidiParts(target, source, uri, selection.filename, selection)
+                        }
+                        val dialog = AlertDialog.Builder(this).setTitle(R.string.auto_pitch_octave_title)
+                            .setView(scroll)
+                            .setNegativeButton(R.string.midi_back_parts) { _, _ -> returnToParts() }
+                            .setOnCancelListener { returnToParts() }
+                            .create()
+                        for ((caption, action) in actions) {
+                            content.addView(Button(this).apply {
+                                text = caption
+                                isAllCaps = false
+                                setOnClickListener { dialog.dismiss(); action() }
+                            }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                        }
+                        dialog.show()
+                        return
+                    }
+                    val partDetails = ""
+                    val dialog = AlertDialog.Builder(this).setTitle(R.string.auto_pitch_octave_title)
+                    if (down > 0) {
+                        val after = AutoPitchRange.requiredUpper(referenceHz,
+                            AutoPitchRange.loweredHz(bounds.second, down))
+                        val message = getString(R.string.auto_pitch_octave_message, requiredUpper, down, after) +
+                            if (after > 15.0) "\n\n" + getString(R.string.auto_pitch_octave_still_over) else ""
+                        dialog.setMessage(message + partDetails)
+                            .setPositiveButton(getString(R.string.auto_pitch_octave_lower, down)) { _, _ ->
+                                begin(voiceMode, target, directMic, midiMode, down)
+                            }
+                            .setNeutralButton(UiLanguage.text(this, "キャンセル"), null)
+                    } else {
+                        dialog.setMessage(getString(R.string.auto_pitch_octave_unavailable, requiredUpper) + partDetails)
+                            .setPositiveButton(UiLanguage.text(this, "キャンセル"), null)
+                    }
+                    dialog.setNegativeButton(R.string.auto_pitch_octave_keep) { _, _ ->
+                        begin(voiceMode, target, directMic, midiMode, 0)
+                    }.show()
+                    return
+                }
+                val down = confirmedAutoOctavesDown ?: 0
+                require(down in 0..maxDown)
+                val effectiveBounds = if (confirmedAutoPartOctavesDown != null) {
+                    require(selectedMidi != null && down == 0)
+                    val source = requireNotNull(midiSource)
+                    // Recompile from original parts; already merged notes cannot be shifted by part.
+                    // Do not change the saved selection, octave, loop or cached original plan.
+                    selectedMidi = source.prepare(midiChosenParts, restMode, midiOctaveShift,
+                        midiBoostedParts, midiLoop, midiPartBoostDb, confirmedAutoPartOctavesDown)
+                    requireNotNull(source.selectedPitchBounds(midiChosenParts, midiOctaveShift,
+                        confirmedAutoPartOctavesDown))
+                } else {
+                    if (down > 0) {
+                        val plan = selectedMidi
+                        if (plan != null) selectedMidi = AutoPitchRange.lowerMidi(plan, down)
+                        else score = AutoPitchRange.lowerScore(score, down)
+                    }
+                    AutoPitchRange.loweredHz(bounds.first, down) to AutoPitchRange.loweredHz(bounds.second, down)
+                }
+                AutoPitchRange.calculate(referenceHz, effectiveBounds.first, effectiveBounds.second).also {
+                    lastAutoRange = it
+                    refreshAutoPitchUi()
+                }
+            } else pitchRange
             engine.start(score, bpm, voiceMode, target, pcHost,
                 voiceEngine = voiceEngine, noiseGateEnabled = gate,
                 noiseGateThresholdPercent = noiseGateThresholdPercent, restMode = restMode,
                 pauseScoreOnSilence = pauseScoreOnSilenceCheck.isChecked,
-                maxPitchRatio = pitchRange.maximum, minPitchRatio = pitchRange.minimum,
+                maxPitchRatio = effectiveRange.maximum, minPitchRatio = effectiveRange.minimum,
                 nearUnityEnabled = false, // Natural-voice priority is intentionally disabled.
                 originalMonitor = if (selectedMidi != null) false else originalMonitorCheck.isChecked,
                 directMic = directMic,
@@ -1930,10 +2420,10 @@ class MainActivity : Activity() {
                 midiChordPresenceDb = midiChordPresenceDb())
             // Only PC start actions can persist the destination; edits alone and
             // Android playback must never overwrite the last applied address.
-            if (target == OutputTarget.PC) {
+            if (target == OutputTarget.PC && !useUsb) {
                 val prefs = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
-                if (pcHost != prefs.getString(SAVED_PC_HOST, DEFAULT_PC_HOST)) {
-                    prefs.edit().putString(SAVED_PC_HOST, pcHost).apply()
+                if (pcHost != prefs.getString(SAVED_PC_HOST, null)) {
+                    prefs.edit().putString(SAVED_PC_HOST, pcHost).putBoolean(SAVED_PC_USB, false).apply()
                 }
             }
             if (voiceMode && !directMic && selectedMidi == null) getSharedPreferences("utamaru_audio_settings", MODE_PRIVATE)
@@ -2024,8 +2514,11 @@ class MainActivity : Activity() {
         startTest.text = if (value && playingAndroidTest) "■ 楽譜のテスト再生を停止"
                          else "楽譜をテスト音で再生"
         startPcTest.isEnabled = !value
-        pcHostInput.isEnabled = !value
+        pcUsbCheck.isEnabled = !value
+        pcHostInput.isEnabled = !value && !pcUsbCheck.isChecked
         scoreInput.isEnabled = !value
+        scoreCopyButton.isEnabled = !value
+        scoreRestoreButton.isEnabled = !value
         scoreEditorButton.isEnabled = !value
         savePresetButton.isEnabled = !value
         if (::presetButtons.isInitialized) for (button in presetButtons) button.isEnabled = !value
@@ -2035,7 +2528,7 @@ class MainActivity : Activity() {
         shortGapLegatoCheck.isEnabled = !value
         noiseGateCheck.isEnabled = !value
         cpuAffinityCheck.isEnabled = !value
-        pitchRangeSlider.isEnabled = !value
+        refreshAutoPitchUi()
         noiseGateThresholdSlider.isEnabled = !value
         originalMonitorCheck.isEnabled = !value &&
             !VoiceEngine.entries[voiceEngineSpinner.selectedItemPosition.coerceIn(0, VoiceEngine.entries.lastIndex)].usesPitchEngine24()
@@ -2078,11 +2571,13 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        autoPitchDialog?.dismiss()
         engine.stop() // Background recording is deliberately disabled in this prototype.
         scoreEditor?.stopRecording()
     }
 
     override fun onDestroy() {
+        autoPitchDialog?.dismiss()
         midiLibraryDialog?.dismiss()
         midiLibraryDialog = null
         engine.stop()

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_save_note">右上の「変更を反映」で、楽譜・BPM・メディア開始位置などをメディアごとに保存します。</string>
+    <string name="training_media_save_note">楽譜・BPM・メディア開始位置などは、トレーニング開始・メディア切り替え・解除・画面移動時などにメディアごとに自動保存します。</string>
+    <string name="media_saved_data_delete_note">メディア読み込み時、元のフォルダからなくなったメディアの保存データを削除します。読み取り権限が不足している場合は削除しません。</string>
+    <string name="media_saved_data_saved">%1$s の楽譜・設定を保存しました</string>
+    <string name="media_saved_data_deleted">%1$s の保存データを削除しました</string>
+</resources>

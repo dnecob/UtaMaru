@@ -1,0 +1,13 @@
+<resources>
+    <string name="training_audio_choose">Choose audio</string>
+    <string name="training_audio_reset">Use original audio</string>
+    <string name="training_audio_original">Using video audio</string>
+    <string name="training_audio_silent">No audio</string>
+    <string name="training_audio_using">Audio: %1$s</string>
+    <string name="training_audio_missing">Audio unavailable. Select another file or use the original audio.</string>
+    <string name="training_audio_folders">Select audio from Download, Music or Movies to replace the video soundtrack. Only its saved start time is loaded (default 0 s). The current score and position are saved for this audio file and shared with main playback.</string>
+    <string name="training_audio_position">Separate audio start (seconds)</string>
+    <string name="training_audio_info">Audio %1$+.3f s  /  Length %2$.3f s</string>
+    <string name="training_audio_note">Zero is the start of the score. Negative starts earlier, positive later. The video position stays unchanged.</string>
+</resources>
+

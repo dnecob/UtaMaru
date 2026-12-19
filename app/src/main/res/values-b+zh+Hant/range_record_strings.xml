@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="range_record_start">錄音</string>
+  <string name="range_record_stop">■ 停止</string>
+  <string name="range_record_saved">已將 WAV 和 CSV 儲存至下載/UtaMaru（%1$s）</string>
+  <string name="range_record_error">無法儲存錄音</string>
+</resources>

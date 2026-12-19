@@ -39,6 +39,10 @@ class VoiceNoiseGate(
         else 1.0 / (releaseMillis * 48.0)
     private var noiseFloor = 0.003
     private var recentStrongVoiceFrames = 0
+    // Score-clock consumers can use the strict decision without changing
+    // the breathy-tail preservation or the audible noise-gate envelope.
+    internal var lastStrongVoice: Boolean = false
+        private set
     private val delayedActivity = if (outputDelaySamples > 0)
         ByteArray(outputDelaySamples + 1) else null
     private var activityCursor = 0
@@ -65,6 +69,7 @@ class VoiceNoiseGate(
         // 100% preserves existing onset detection (including tracked pitch).
         val onset = rms >= currentEnergyThreshold()
         val strongVoice = pitchConfirmed || onset
+        lastStrongVoice = strongVoice
         if (strongVoice) {
             // 28 frames / 560ms of grace for a breathy phrase ending.
             recentStrongVoiceFrames = 28

@@ -1,0 +1,6 @@
+<resources>
+    <string name="pc_use_usb">使用 USB 連線</string>
+    <string name="pc_wifi_address">使用 Wi-Fi 時，請輸入電腦的 IPv4 位址。</string>
+    <string name="pc_wifi_hint">例如：192.168.1.10</string>
+    <string name="pc_wifi_required">請輸入電腦的連線位址。</string>
+</resources>

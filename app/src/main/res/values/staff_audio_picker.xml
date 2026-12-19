@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="staff_audio_permission_note">音声ファイルの読み込みには、音楽とオーディオへのアクセスを許可してください。</string>
+  <string name="staff_audio_scanning">音声ファイルを検索しています…</string>
+  <string name="staff_audio_folders">Download・Musicフォルダ内の音声ファイル（MIDIを除く）</string>
+  <string name="staff_audio_empty">音声ファイルが見つかりません</string>
+  <string name="staff_audio_opening">音声ファイルを確認しています…</string>
+</resources>

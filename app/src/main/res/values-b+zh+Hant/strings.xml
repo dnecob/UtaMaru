@@ -409,4 +409,34 @@
     <string name="midi_part_preview_velocity">試聽時將力度反映至音量</string>
     <string name="midi_part_preview_desc">試聽／停止 %1$s</string>
     <string name="score_tempo_suffix_invalid">請在末尾的@之後輸入10～200的BPM（例如：@80.1）。</string>
+    <string name="midi_percussion_notice">Ch10（打擊樂）將作為伴奏播放。請至少選取一個音高轉換聲部。</string>
+    <string name="midi_pitched_required">請至少選取一個音高轉換聲部。</string>
+    <string name="midi_percussion_memory_error">打擊樂 PCM 所需記憶體不足，或 MIDI 過長。請縮短播放範圍或取消選取 Ch10。</string>
+    <string name="midi_percussion_decode_error">此裝置無法從 MIDI 音源取得打擊樂 PCM。請取消選取 Ch10 後播放。</string>
+
+    <string name="auto_pitch_range_title">自動設定範圍</string>
+    <string name="auto_pitch_registered">已登錄的自然聲頻率：%1$.1f Hz</string>
+    <string name="auto_pitch_range_pending">每次播放樂譜（包括 MIDI）時，皆會自動最佳化範圍。</string>
+    <string name="auto_pitch_register_title">登錄自然聲頻率</string>
+    <string name="auto_pitch_register_message">請以平常的自然聲維持相同音高一秒。點選開始錄音後，將倒數四拍再錄音。</string>
+    <string name="auto_pitch_reuse_message">已登錄的自然聲頻率為 %1$.1f Hz。是否使用已登錄的頻率？</string>
+    <string name="auto_pitch_reuse">使用已登錄的頻率</string>
+    <string name="auto_pitch_reregister">重新登錄</string>
+    <string name="auto_pitch_record_start">開始錄音</string>
+    <string name="auto_pitch_count">距離錄音開始還有 %1$d 拍</string>
+    <string name="auto_pitch_recording">錄音中…（一秒）</string>
+    <string name="auto_pitch_record_failed">無法偵測到足夠的有聲訊號。請確認麥克風權限，並以穩定音高重新錄音。</string>
+    <string name="auto_pitch_no_notes">樂譜中沒有具音高的音符，無法自動設定倍率。</string>
+    <string name="auto_pitch_octave_midi_message">樂譜最高音所需倍率為 %1$.2f 倍，超過 15 倍上限。請選擇本次播放方式。</string>
+    <string name="auto_pitch_octave_lower_all">所有有音高的聲部降低 %1$d 個八度並開始（%2$.2f 倍）</string>
+    <string name="auto_pitch_octave_lower_parts">僅降低超過上限的聲部並開始（%1$.2f 倍）</string>
+    <string name="auto_pitch_octave_part_no_reduction">  → 受音域限制，無法再降低</string>
+    <string name="auto_pitch_octave_parts_header">超過上限的聲部（最高音及所需倍率）</string>
+    <string name="auto_pitch_octave_part_line">Ch%1$d %2$s（音軌%3$d）：%4$s / %5$.2f 倍</string>
+    <string name="auto_pitch_octave_title">變調倍率超過上限</string>
+    <string name="auto_pitch_octave_message">樂譜最高音所需的變調倍率為 %1$.2f 倍，超過 15 倍上限。\n\n是否僅在本次播放降低 %2$d 個八度？所需倍率將為 %3$.2f 倍。</string>
+    <string name="auto_pitch_octave_still_over">在既有音域限制內無法降至 15 倍以下，因此降低八度後仍會限制在 15 倍。</string>
+    <string name="auto_pitch_octave_unavailable">樂譜最高音所需倍率為 %1$.2f 倍。在既有音域限制內無法再降低八度。是否以上限 15 倍開始？</string>
+    <string name="auto_pitch_octave_lower">降低 %1$d 個八度並開始</string>
+    <string name="auto_pitch_octave_keep">維持原音域開始（上限 15 倍）</string>
 </resources>

@@ -19,12 +19,46 @@ internal fun staffGameBgaFit(viewWidth: Int, viewHeight: Int, videoWidth: Int, v
 /** GPU-backed video only. Its size never participates in staff viewport sizing. */
 internal class StaffGameBgaView(context: Context, backgroundColor: Int) : FrameLayout(context) {
     private val texture = TextureView(context)
+    private var requested: StaffGameBgmFile? = null
+    private var pending: StaffVideoPreparation? = null
+
+    fun prepareVideo(file: StaffGameBgmFile?) {
+        requested = file
+        if (file != null && pending?.uri == file.uri) return
+        pending?.discard()
+        pending = null
+        if (file == null) return
+        val surface = acquireSurface() ?: return
+        pending = StaffVideoPreparation(context.applicationContext, file.uri, surface)
+    }
+
+    fun takeVideo(file: StaffGameBgmFile?): StaffVideoPreparation? {
+        val ticket = pending
+        pending = null
+        requested = null
+        if (file != null && ticket?.uri == file.uri) return ticket
+        ticket?.discard()
+        return null
+    }
+
     private var fileKey: String? = null
     private var videoWidth = 0
     private var videoHeight = 0
     var frameReady = false
         private set
     init {
+        texture.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(s: android.graphics.SurfaceTexture, w: Int, h: Int) {
+                prepareVideo(requested)
+            }
+            override fun onSurfaceTextureDestroyed(s: android.graphics.SurfaceTexture): Boolean {
+                pending?.discard()
+                pending = null
+                return true
+            }
+            override fun onSurfaceTextureSizeChanged(s: android.graphics.SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureUpdated(s: android.graphics.SurfaceTexture) {}
+        }
         setBackgroundColor(backgroundColor)
         addView(texture, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
         visibility = View.GONE

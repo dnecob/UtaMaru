@@ -1,0 +1,5 @@
+<resources>
+    <string name="editor_restore_score_title">Replace the current score?</string>
+    <string name="editor_restore_media_only">Load media only\nKeep current score (%1$s BPM)</string>
+    <string name="editor_restore_score_action">Replace current score\nLoad saved score (%1$s BPM)</string>
+</resources>

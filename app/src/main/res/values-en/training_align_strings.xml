@@ -1,0 +1,7 @@
+<resources>
+    <string name="training_align_title">Match the media start time in the score editor?</string>
+    <string name="training_align_positions">Score editor   %1$+d ms\nTraining   %2$+d ms</string>
+    <string name="training_align_limit">The requested position is out of range. Match will use %1$+d ms.</string>
+    <string name="training_align_apply">Match</string>
+    <string name="training_align_keep">Keep current</string>
+</resources>

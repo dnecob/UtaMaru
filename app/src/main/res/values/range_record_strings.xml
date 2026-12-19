@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="range_record_start">録音</string>
+  <string name="range_record_stop">■ 停止</string>
+  <string name="range_record_saved">ダウンロード/UtaMaru に保存しました（%1$s.wav・CSV）</string>
+  <string name="range_record_error">録音を保存できませんでした</string>
+</resources>

@@ -1,0 +1,10 @@
+<resources>
+    <string name="score_pack">壓縮並複製</string>
+    <string name="score_unpack">貼上並還原</string>
+    <string name="score_pack_done">已複製（%1$d → %2$d 個字元）\n開頭的十六分休止符共 %3$d 個</string>
+    <string name="score_pack_invalid">請確認樂譜和 BPM。</string>
+    <string name="score_pack_failed">無法複製樂譜。</string>
+    <string name="score_unpack_invalid">請複製完整的壓縮樂譜。</string>
+    <string name="score_unpack_done">已還原樂譜和 BPM\n開頭的十六分休止符共 %1$d 個</string>
+    <string name="score_unpack_confirm">要以剪貼簿內容取代目前的樂譜和 BPM 嗎？</string>
+</resources>

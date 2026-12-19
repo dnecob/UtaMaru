@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="range_record_start">Record</string>
+  <string name="range_record_stop">■ Stop</string>
+  <string name="range_record_saved">Saved WAV and CSV in Downloads/UtaMaru (%1$s)</string>
+  <string name="range_record_error">Could not save recording</string>
+</resources>

@@ -1,0 +1,5 @@
+<resources>
+    <string name="editor_restore_score_title">保存譜面で上書きしますか？</string>
+    <string name="editor_restore_media_only">メディアだけ読み込む\n現在の譜面を維持（%1$s BPM）</string>
+    <string name="editor_restore_score_action">保存譜面で上書きする\n保存時の譜面を読み込む（%1$s BPM）</string>
+</resources>

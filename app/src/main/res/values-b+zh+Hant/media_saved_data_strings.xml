@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_save_note">點選右上角的「套用變更」，即可依媒體檔案儲存樂譜、BPM、媒體開始位置等設定。</string>
+    <string name="training_media_save_note">開始訓練、切換或解除媒體、離開畫面等操作時，會依媒體檔案自動儲存樂譜、BPM、媒體開始位置等設定。</string>
+    <string name="media_saved_data_delete_note">載入媒體時，若媒體檔案已不在原本的資料夾，將刪除其儲存資料。讀取權限不足時不會刪除。</string>
+    <string name="media_saved_data_saved">已儲存 %1$s 的樂譜及設定</string>
+    <string name="media_saved_data_deleted">已刪除 %1$s 的儲存資料</string>
+</resources>

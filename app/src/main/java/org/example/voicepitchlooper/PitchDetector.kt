@@ -16,9 +16,9 @@ class PitchDetector(
     private val gameOctaveGuard: Boolean = false
 ) {
     init {
-        require(downsampleFactor == 2 || downsampleFactor == 4)
+        require(downsampleFactor == 1 || downsampleFactor == 2 || downsampleFactor == 4)
         require(minHz in 30.0..70.0 && maxHz in 1000.0..2100.0)
-        require(analysisRate == 12_000.0 || analysisRate == 24_000.0)
+        require(analysisRate == 12_000.0 || analysisRate == 24_000.0 || analysisRate == 48_000.0)
         require(analysisWindowSize > (analysisRate / minHz).toInt())
         require(minRms > 0.0 && yinThreshold in 0.0..yinFallbackThreshold && yinFallbackThreshold < 1.0)
     }
@@ -49,10 +49,22 @@ class PitchDetector(
 
     private var gamePreviousHz: Double? = null
     private var gameStableFrames = 0
-    private var gamePendingHz: Double? = null
-    private var gamePendingFrames = 0
+    private fun hannWeights(seconds: Double) : DoubleArray {
+        val n = if (gameOctaveGuard) minOf(windowSize, (analysisRate * seconds).toInt()) else 0
+        return DoubleArray(n) { 0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * it / (n - 1)) }
+    }
+    private val hann24 = hannWeights(0.024)
+    private val hann40 = hannWeights(0.040)
+    private val hann48 = hannWeights(0.048)
+    private val gameSpectrumWindow = if (gameOctaveGuard) DoubleArray(windowSize) else DoubleArray(0)
 
-    fun detect(): Double? {
+    fun detect(): Double? = detectInternal(false)
+
+    // Player only: YIN with its double-period check. Rest lookahead and
+    // score-based octave matching run downstream in StaffGamePitchCapture.
+    internal fun detectForPlay(): Double? = detectInternal(true)
+
+    private fun detectInternal(play: Boolean): Double? {
         if (filled < windowSize) return null
         var sumSquares = 0.0
         for (i in 0 until windowSize) {
@@ -66,8 +78,9 @@ class PitchDetector(
         }
 
         if (octaveCorrection) {
-            val hz = detectStaffPitch()
-            return if (gameOctaveGuard) guardGameOctave(hz) else hz
+            if (!gameOctaveGuard) return detectStaffPitch()
+            val hz = guardGameOctave(play)
+            return if (play) hz else confirmGamePitch(hz)
         }
 
         val compareLength = windowSize - maxLag
@@ -106,56 +119,396 @@ class PitchDetector(
         val hz = analysisRate / (lag + correction)
         return hz.takeIf { it in minHz..maxHz }
     }
+    private var acceptedPitch: Double? = null
+    private var pendingPitch: Double? = null
+
+    private fun confirmGamePitch(hz: Double?): Double? {
+        if (hz == null) {
+            resetGameOctaveGuard()
+            return null
+        }
+        val previous = acceptedPitch
+        val fallingOctave = previous != null && hz / previous in 0.43..0.58
+        val repeated = pendingPitch?.let { hz / it in 0.89..1.12 } == true
+        // An 85 ms window can still contain the attack after it has ended.
+        // Check for a clean shorter period at the very end of the frame.
+        if ((previous == null || fallingOctave) && hz * 2 <= maxHz) {
+            val n = minOf(windowSize, (analysisRate * 0.024).toInt())
+            if (n * hz >= 2.5 * analysisRate) {
+                val shorter = staffFrequencyError(windowSize - n, n, hz * 2)
+                val longer = staffFrequencyError(windowSize - n, n, hz)
+                if (shorter < 0.055 && shorter <= longer + 0.008 &&
+                    staffFrequencyError(windowSize - n, n, hz * 4) > 0.20) {
+                    acceptedPitch = hz * 2
+                    gamePreviousHz = hz * 2
+                    gameStableFrames = 1
+                    pendingPitch = null
+                    return hz * 2
+                }
+            }
+        }
+        if (!repeated && (previous == null || fallingOctave)) {
+            // Trust an attack immediately only when both recent windows
+            // show a clean period that cannot be explained by half a period.
+            fun resolved(ms: Double): Boolean {
+                val n = minOf(windowSize, (analysisRate * ms).toInt())
+                if (n * hz < 3 * analysisRate) return false
+                val own = staffFrequencyError(windowSize - n, n, hz)
+                return own < 0.07 &&
+                    staffFrequencyError(windowSize - n, n, hz * 2) > own + 0.16
+            }
+            if (fallingOctave || !resolved(0.040) || !resolved(0.024)) {
+                gamePreviousHz = null
+                gameStableFrames = 0
+                pendingPitch = hz
+                return null
+            }
+        }
+        acceptedPitch = hz
+        pendingPitch = null
+        return hz
+    }
+
     private fun resetGameOctaveGuard() {
+        pendingPitch = null
+        acceptedPitch = null
         gamePreviousHz = null
         gameStableFrames = 0
-        gamePendingHz = null
-        gamePendingFrames = 0
     }
 
     // Only for continuous game capture, never for beat-quantized recording.
     // A previous pitch is not a target note: it is usable only when the
     // current waveform still supports the corresponding octave.
-    private fun guardGameOctave(raw: Double?): Double? {
-        if (raw == null) { resetGameOctaveGuard(); return null }
+    private fun onsetHasLowerPeriod(low: Double): Boolean {
+        // Focus on the newest samples when the long window includes silence.
+        if (low < 150.0) return false
+        val size = minOf(windowSize, (analysisRate * 0.024).toInt())
+        val start = windowSize - size
+        var energy = 0.0
+        var weightSum = 0.0
+        for (i in 0 until size) {
+            val w = hann24[i]
+            val v = window[start + i].toDouble()
+            gameSpectrumWindow[i] = w * v
+            weightSum += w
+            energy += w * v * v
+        }
+        energy /= weightSum
+        if (energy < minRms * minRms) return false
+        val lower = gameSpectralPower(size, low, weightSum)
+        val upper = gameSpectralPower(size, low * 2, weightSum)
+        return upper > energy * 0.55 && lower > energy * 0.018 &&
+            staffFrequencyError(start, size, low) < 0.30
+    }
+
+    // The waveform of a rough voice may repeat only every N cycles.
+    // Independently test whether the previous harmonic series continues.
+    private fun continuingSeries(prior: Double, onset: Boolean = false): Double? {
+        val n = minOf(windowSize, (analysisRate * 0.048).toInt())
+        if ((!onset && prior * n / analysisRate < 8) || prior * 4.3 >= analysisRate / 2) return null
+        var sum = 0.0
+        var energy = 0.0
+        for (i in 0 until n) {
+            val w = hann48[i]
+            val v = window[windowSize - n + i].toDouble()
+            gameSpectrumWindow[i] = v * w
+            energy += w * v * v
+            sum += w
+        }
+        energy /= sum
+        if (energy < minRms * minRms) return null
+        fun power(f: Double) = gameSpectralPower(n, f, sum) / energy
+        val step = analysisRate / n * 0.5
+        var peak = prior
+        var best = power(prior)
+        // Without a reliable preceding frame, compare integer multiples
+        // of the measured frequency against the actual spectral peak.
+        if (onset) {
+            for (factor in 2..12) {
+                val candidate = prior * factor
+                if (candidate > minOf(maxHz, analysisRate / 9)) break
+                if (candidate * n / analysisRate < 7.5) continue
+                val p = power(candidate)
+                if (p > best) { peak = candidate; best = p }
+            }
+            if (peak == prior) return null
+        }
+        val center = peak
+        for (k in -2..2) {
+            val f = center + k * step
+            val p = power(f)
+            if (p > best) { best = p; peak = f }
+        }
+        if (best < 0.21) return null
+        val hz = peak + step * interpolate(-power(peak-step), -best, -power(peak+step))
+        if (hz !in minHz..maxHz || kotlin.math.abs(kotlin.math.log2(hz / center)) > 0.09) return null
+        // Veto a genuine lower note, even with a strong second harmonic.
+        for (d in 2..6) {
+            if (power(hz / d) > 0.012) return null
+        }
+        if (power(hz * 1.5) > 0.03) return null
+        val second = power(hz * 2)
+        val third = power(hz * 3)
+        val fourth = power(hz * 4)
+        if (second < 0.018 || maxOf(third, fourth) < 0.025 ||
+            best + second + third + fourth < 0.38) return null
+        return hz
+    }
+
+    private fun guardGameOctave(play: Boolean): Double? {
+
+        // Reject stale estimates after release and onsets too short to
+        // distinguish the octave. Never count these frames as voiced.
+        val slice = (analysisRate * 0.008).toInt().coerceIn(1, windowSize / 3)
+        fun audible(end: Int): Boolean {
+            var power = 0.0
+            for (i in end - slice until end) power += window[i].toDouble() * window[i]
+            return power >= slice * minRms * minRms
+        }
+        if (!audible(windowSize) ||
+            (gamePreviousHz == null && !audible(windowSize - 2 * slice))) {
+            resetGameOctaveGuard()
+            return null
+        }
+        val estimate = if (play) staffWindowPitch(0, windowSize, yinThreshold, yinFallbackThreshold)
+            else detectStaffPitch()
+        val last = gamePreviousHz
+        if (!play && last != null && (estimate == null || estimate < last * 0.6)) {
+            val continued = continuingSeries(last)
+            if (continued != null) {
+                gamePreviousHz = continued
+                gameStableFrames = minOf(2, gameStableFrames + 1)
+                return continued
+            }
+        }
+        if (estimate == null) { resetGameOctaveGuard(); return null }
+        // Reject short-period matches to broadband consonants. At high
+        // pitches require a resolved fundamental or second harmonic.
+        if (estimate >= 1000.0) {
+            val count = minOf(windowSize, (analysisRate * 0.024).toInt())
+            var power = 0.0
+            var weights = 0.0
+            for (i in 0 until count) {
+                val w = hann24[i]
+                val sample = window[windowSize - count + i].toDouble()
+                gameSpectrumWindow[i] = sample * w
+                weights += w
+                power += w * sample * sample
+            }
+            if (gameSpectralPower(count, estimate, weights) +
+                gameSpectralPower(count, 2.0 * estimate, weights) < 0.04 * power / weights) {
+                resetGameOctaveGuard()
+                return null
+            }
+        }
+        if (play) {
+            gamePreviousHz = estimate // Used only by the voice activity gate.
+            return estimate
+        }
+        // A dominant second harmonic can win YIN before a stable prior exists.
+        // Require both a better doubled period and independent odd harmonics
+        // in the latest voiced segment. Never infer pitch from the score.
+        val half = estimate * 0.5
+        val size = minOf(windowSize, (analysisRate * 0.040).toInt())
+        val start = windowSize - size
+        val onset = gameStableFrames < 2
+        val raw = if (half >= maxOf(90.0, minHz) &&
+            (onset || staffFrequencyError(start, size, half) + 0.018 <
+                staffFrequencyError(start, size, estimate)) &&
+            (gameOctaveSpectrum(estimate, half, 1) > 0 ||
+                (onset && onsetHasLowerPeriod(half)))) half else estimate
+        if (gameStableFrames < 2 && raw < maxHz / 2) {
+            val candidate = continuingSeries(raw, onset = true)
+            if (candidate != null) {
+                gamePreviousHz = candidate
+                gameStableFrames = 1
+                return candidate
+            }
+        }
         val prior = gamePreviousHz
-        if (prior != null && gameStableFrames >= 2) {
+        if (prior != null && raw < prior * 0.6) {
+            // The octave guard can itself halve an otherwise correct estimate.
+            if (estimate >= prior * 0.6) {
+                val confirmed = continuingSeries(prior)
+                if (confirmed != null) {
+                    gamePreviousHz = confirmed
+                    return confirmed
+                }
+            }
+            // Avoid reporting a stale lower period as the voice dies away.
+            var recent = 0.0
+            var previous = 0.0
+            for (i in maxOf(windowSize - slice, 5 * slice) until windowSize) {
+                recent += window[i].toDouble() * window[i]
+                previous += window[i - 5 * slice].toDouble() * window[i - 5 * slice]
+            }
+            if (6 * slice <= windowSize && recent < previous * 0.12) {
+                resetGameOctaveGuard()
+                return null
+            }
+        }
+        if (prior != null && (gameStableFrames >= 2 || raw < prior * 0.55)) {
             val distance = 12.0 * kotlin.math.log2(raw / prior)
             val octaves = kotlin.math.round(distance / 12.0).toInt()
             if (kotlin.math.abs(octaves) in 1..2 && kotlin.math.abs(distance - 12.0 * octaves) <= 1.0) {
                 val alternate = raw / Math.pow(2.0, octaves.toDouble())
                 if (alternate in minHz..maxHz) {
-                    val rawError = staffFrequencyError(0, windowSize, raw)
-                    val alternateError = staffFrequencyError(0, windowSize, alternate)
-                    // A clean higher pitch with indistinguishable periods is
-                    // not evidence of the old lower fundamental. Likewise a
-                    // new lower pitch with a clearly worse short period wins.
-                    val ambiguous = if (octaves > 0) {
-                        alternateError <= 0.36 && alternateError <= rawError + 0.035 &&
-                            (rawError > 0.10 || rawError - alternateError > 0.025)
-                    } else {
-                        alternateError <= 0.33 && alternateError <= rawError + 0.065
+                    // Keep the previous register when harmonics and period
+                    // support it, even across a prolonged dominant second harmonic.
+                    // Pass other jumps through immediately, without waiting for future frames.
+                    val evidence = gameOctaveSpectrum(raw, alternate, octaves)
+                    // Allow just one uncertain downward frame. A second
+                    // estimate must stand on its own, even during a real leap.
+                    if (gameStableFrames >= 2 && evidence == 0 && octaves == -1 &&
+                        staffFrequencyError(0, windowSize, raw) > 0.18 &&
+                        staffFrequencyError(0, windowSize, alternate) <= 0.32) {
+                        gameStableFrames = 1
+                        gamePreviousHz = alternate
+                        return alternate
                     }
-                    if (ambiguous) {
-                        val pending = gamePendingHz
-                        gamePendingFrames = if (pending != null &&
-                            kotlin.math.abs(12.0 * kotlin.math.log2(raw / pending)) <= 1.0) gamePendingFrames + 1 else 1
-                        gamePendingHz = raw
-                        // At 40ms updates, defer at most two ambiguous frames.
-                        if (gamePendingFrames <= 2) {
-                            gamePreviousHz = alternate
-                            return alternate
-                        }
+                    if (evidence > 0) {
+                        gamePreviousHz = alternate
+                        return alternate
                     }
                 }
             }
         }
-        gamePendingHz = null
-        gamePendingFrames = 0
         gameStableFrames = if (prior != null && kotlin.math.abs(12.0 * kotlin.math.log2(raw / prior)) <= 1.0)
             minOf(2, gameStableFrames + 1) else 1
         gamePreviousHz = raw
         return raw
+    }
+
+    // Training only. +1: alternate supported; -1: raw supported; 0: uncertain.
+    // A high fundamental has no lines at the lower candidate's harmonics
+    // that are not integer multiples of the high fundamental. Conversely,
+    // those lines (especially odd harmonics) can establish a lower period.
+    // Use recent audio rather than the whole 85ms window to avoid retaining
+    // old harmonics when the singer really changes octave.
+    private fun gameOctaveSpectrum(raw: Double, alternate: Double, octaves: Int): Int {
+        val low = minOf(raw, alternate)
+        val high = maxOf(raw, alternate)
+        val multiple = if (kotlin.math.abs(octaves) == 2) 4 else 2
+        val size = maxOf((analysisRate * 0.040).toInt(),
+            kotlin.math.ceil(3.5 * analysisRate / low).toInt())
+        // Very low notes need a longer window; pass the estimate through
+        // rather than trusting a poorly resolved spectrum.
+        if (size > minOf(windowSize, (analysisRate * 0.060).toInt())) return 0
+        val start = windowSize - size
+        var mean = 0.0
+        var weightSum = 0.0
+        for (i in 0 until size) {
+            val weight = if (size == hann40.size) hann40[i] else 0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (size - 1))
+            gameSpectrumWindow[i] = weight
+            weightSum += weight
+            mean += weight * window[start + i]
+        }
+        mean /= weightSum
+        var energy = 0.0
+        for (i in 0 until size) {
+            val value = window[start + i] - mean
+            val weight = gameSpectrumWindow[i]
+            energy += weight * value * value
+            gameSpectrumWindow[i] = weight * value
+        }
+        energy /= weightSum
+        if (energy < minRms * minRms) return 0
+        val maxHarmonic = minOf(16, (minOf(6000.0, analysisRate * 0.40) / low).toInt())
+        if (maxHarmonic < multiple) return 0
+        var lowerOdd = 0.0
+        var upperFundamental = 0.0
+        var strongUpperPartials = 0
+        var shared = 0.0
+        var exclusive = 0.0
+        var odd = 0.0
+        for (n in 1..maxHarmonic) {
+            val frequency = low * n
+            // Small frequency tolerance for interpolated YIN estimates and
+            // vibrato. Never probe close to the neighboring harmonic.
+            val offset = minOf(low * 0.18, frequency * 0.015)
+            val power = maxOf(gameSpectralPower(size, frequency, weightSum),
+                gameSpectralPower(size, frequency - offset, weightSum),
+                gameSpectralPower(size, frequency + offset, weightSum))
+            if (multiple == 2) {
+                if (n <= 7 && n % 2 == 1) lowerOdd += power
+                if (n == 2) upperFundamental = power
+                if (n in 4..12 && n % 2 == 0 && power >= energy * 0.015)
+                    strongUpperPartials++
+            }
+            if (n % multiple == 0) shared += power else {
+                exclusive += power
+                if (n % 2 != 0) odd += power
+            }
+        }
+        val observed = shared + exclusive
+        // A formant can make the fifth or sixth harmonic dominate.
+        // Require several harmonics of the higher pitch, and reject this
+        // interpretation if the lower note has distinct low odd partials.
+        if (multiple == 2 && upperFundamental >= energy * 0.10 &&
+            strongUpperPartials >= 3 && shared >= energy * 0.60 &&
+            lowerOdd < energy * 0.012 && exclusive < observed * 0.20) {
+            return if (octaves < 0) 1 else 0
+        }
+        // Period doubling can add strong upper odd partials while the
+        // original harmonic series remains dominant. Check the first
+        // three harmonics together before committing to a lower register.
+        if (multiple == 2 && maxHarmonic >= 6 && shared > energy * 0.68 &&
+            gameSpectralPower(size, low, weightSum) < energy * 0.003 &&
+            gameSpectralPower(size, low * 3, weightSum) < energy * 0.025 &&
+            gameSpectralPower(size, high, weightSum) > energy * 0.24 &&
+            gameSpectralPower(size, high * 2, weightSum) > energy * 0.07 &&
+            gameSpectralPower(size, high * 3, weightSum) > energy * 0.06) {
+            return if (octaves < 0) 1 else 0
+        }
+        // A brief subharmonic can appear mainly in the upper partials.
+        // Keep the established note only if its first and third harmonics
+        // remain strong and the proposed low fundamental is nearly absent.
+        if (octaves == -1 && low >= 60.0 && maxHarmonic >= 6 &&
+            gameSpectralPower(size, low, weightSum) < energy * 0.004 &&
+            gameSpectralPower(size, high, weightSum) > energy * (if (exclusive < observed * 0.04) 0.10 else 0.18) &&
+            gameSpectralPower(size, high * 3, weightSum) > energy * 0.08 &&
+            exclusive < observed * 0.16 && staffFrequencyError(start, size, high) < 0.4) return 1
+        if (gamePreviousHz == null && octaves == 1 && low >= 150.0 &&
+            gameSpectralPower(size, low, weightSum) > energy * 0.016 &&
+            shared > energy * 0.42 && staffFrequencyError(start, size, low) <
+                staffFrequencyError(start, size, high)) return 1
+        if (observed < energy * 0.55) return 0 // noise / unmodelled harmonics
+        val lowError = staffFrequencyError(start, size, low)
+        val highError = staffFrequencyError(start, size, high)
+        // A strong odd component can identify the lower register even
+        // during the amplitude ramp before the period error settles.
+        if (gamePreviousHz == null && octaves == 1 && odd > observed * 0.12 &&
+            lowError < 0.35 && highError > lowError + 0.08) return 1
+        if (octaves == -1 && exclusive < observed * 0.01 &&
+            shared > energy * 0.60 && highError < 0.34 && highError < lowError + 0.12) return 1
+        val supportsLow = exclusive >= observed * 0.012 && odd >= observed * 0.006 &&
+            lowError <= 0.18 && highError >= lowError + 0.006
+        val supportsHigh = exclusive <= observed * 0.012 && shared >= energy * 0.65 &&
+            highError <= 0.08
+        return when {
+            supportsLow -> if (octaves > 0) 1 else if (exclusive >= observed * 0.08 &&
+                odd >= observed * 0.025 && highError >= lowError + 0.025) -1 else 0
+            // Absence of lower harmonics alone cannot distinguish a true
+            // upward note from a lower note with temporarily weak odd harmonics.
+            // Do not veto the established guard on that evidence alone.
+            supportsHigh && octaves < 0 -> 1
+            else -> 0
+        }
+    }
+
+    // Hann-windowed narrow-band DFT (Goertzel). Called only for octave jumps;
+    // no FFT allocation, and no change to the usual YIN analysis path.
+    private fun gameSpectralPower(size: Int, hz: Double, weightSum: Double): Double {
+        val coefficient = 2.0 * kotlin.math.cos(2.0 * Math.PI * hz / analysisRate)
+        var previous = 0.0
+        var previous2 = 0.0
+        for (i in 0 until size) {
+            val current = gameSpectrumWindow[i] + coefficient * previous - previous2
+            previous2 = previous
+            previous = current
+        }
+        return 2.0 * (previous * previous + previous2 * previous2 -
+            coefficient * previous * previous2).coerceAtLeast(0.0) / (weightSum * weightSum)
     }
 
     /** Evaluate the last detected cell only; never changes the game guard or detector state.
@@ -307,9 +660,32 @@ class PitchDetector(
         for (lag in 1..limit) {
             var difference = 0.0
             val length = size - lag
-            for (j in start until start + length) {
+            // Independent sums avoid one long dependency chain. At 2:1
+            // decimation the PCM differences are exact multiples of 1/65536.
+            var j = start
+            val end = start + length
+            if (gameOctaveGuard && downsampleFactor == 2) {
+                var b = 0.0
+                var c = 0.0
+                var d = 0.0
+                while (j <= end - 4) {
+                    val k = j + lag
+                    val x0 = (window[j] - window[k]).toDouble()
+                    val x1 = (window[j+1] - window[k+1]).toDouble()
+                    val x2 = (window[j+2] - window[k+2]).toDouble()
+                    val x3 = (window[j+3] - window[k+3]).toDouble()
+                    difference += x0 * x0
+                    b += x1 * x1
+                    c += x2 * x2
+                    d += x3 * x3
+                    j += 4
+                }
+                difference += b + c + d
+            }
+            while (j < end) {
                 val delta = (window[j] - window[j + lag]).toDouble()
                 difference += delta * delta
+                j++
             }
             difference /= length
             runningDiff += difference

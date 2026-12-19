@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_load">メディア読み込み</string>
+    <string name="editor_media_remove">メディア解除</string>
+    <string name="editor_media_play">▶ メディア再生</string>
+    <string name="editor_media_stop">■ メディア停止</string>
+    <string name="editor_media_generate">楽譜化</string>
+    <string name="editor_media_empty">音声・動画ファイルが見つかりません</string>
+    <string name="editor_media_failed">メディア処理に失敗しました：%1$s</string>
+    <string name="editor_media_replace">現在の楽譜を、メディアの音声から生成した楽譜に置き換えます。譜面開始前の音声は対象外です。</string>
+    <string name="editor_media_analyzing">楽譜化しています…</string>
+    <string name="editor_media_done">楽譜化が完了しました。内容を確認してください。</string>
+    <string name="editor_media_no_notes">音符を検出できませんでした。無音判定閾値やメディアの位置を確認してください。</string>
+    <string name="editor_media_position">メディア位置：%1$+d ms</string>
+    <string name="editor_media_drag">メディア波形。左右にドラッグして位置調整、タップで数値入力。</string>
+    <string name="editor_media_help">波形を左右にスライドし、再生中のメトロノームに合わせて位置とBPMを調整してください。楽譜化は選択中の音符単位で行います。</string>
+    <string name="editor_media_offset_title">メディア開始位置（秒）</string>
+    <string name="editor_media_offset_note">譜面の先頭を0秒とします。プラスはメディアを遅らせ、マイナスはメディアを譜面より先に開始します。</string>
+    <string name="editor_media_threshold">無音判定閾値：%1$d倍</string>
+    <string name="editor_media_repeat_selection">選択位置リピート</string>
+    <string name="editor_media_repeat_stop">■ 停止</string>
+    <string name="editor_media_redetect_left">← 音程検出</string>
+    <string name="editor_media_redetect_right">音程検出 →</string>
+    <string name="editor_media_redetect_failed">音程を検出できませんでした。音符は変更していません。</string>
+    <string name="editor_recorded_audio">録音音声</string>
+    <string name="editor_record_wireless_title">無線オーディオ接続が検出されました</string>
+    <string name="editor_record_wireless_message">無線接続では音声出力の遅延により、メトロノームに合わせて発声しても、生成される楽譜のタイミングがずれる場合があります。\n\n正確な楽譜生成には有線接続を推奨します。</string>
+    <string name="editor_record_wireless_start">録音開始</string>
+    <string name="editor_media_position_lock">位置を固定</string>
+    <string name="editor_media_position_lock_help">メディアの位置を固定している間は、波形部分を左右にスワイプすると譜面をスライドできます。</string>
+    <string name="editor_media_drag_locked">メディア波形。左右にスワイプして譜面を移動、タップで数値入力。</string>
+    <string name="editor_media_help_locked">位置固定中は波形を左右にスワイプして譜面を移動できます。位置は±msボタンや数値入力で調整できます。楽譜化は選択中の音符単位で行います。</string>
+    <string name="editor_media_position_invalid">有効な数値を入力してください。</string>
+    <string name="staff_game_wireless_message">無線接続では音声出力の遅延により、メディア音声やカウントに合わせて発声しても、音程の判定タイミングがずれる場合があります。\n\n正確な判定には有線接続を推奨します。</string>
+    <string name="staff_game_wireless_start">トレーニング開始</string>
+    <string name="editor_media_range">範囲音程検出</string>
+    <string name="editor_media_range_start">譜面の上下端をタップして開始位置を指定してください。</string>
+    <string name="editor_media_range_end">スクロールして終了位置を指定してください（譜面の上下端をタップ）。</string>
+    <string name="editor_media_range_count">選択範囲：%1$d音符分（終了位置をタップし直して変更できます）</string>
+    <string name="editor_media_range_confirm">この範囲を検出</string>
+    <string name="editor_media_range_analyzing">選択範囲を検出しています…</string>
+    <string name="editor_media_range_done">選択範囲の音程検出が完了しました。</string>
+</resources>

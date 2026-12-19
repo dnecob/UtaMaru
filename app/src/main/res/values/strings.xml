@@ -145,4 +145,34 @@
     <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d音・%6$d和音・平均%4$.1f / 中央%5$.1f）</string>
     <string name="midi_part_preview_velocity">試聴時の音量にベロシティを反映</string>
     <string name="midi_part_preview_desc">%1$s を試聴・停止</string>
+    <string name="midi_percussion_notice">Ch10（打楽器）は伴奏として再生します。音程変換するパートを1つ以上選択してください。</string>
+    <string name="midi_pitched_required">音程変換するパートを1つ以上選択してください</string>
+    <string name="midi_percussion_memory_error">打楽器のPCM生成に必要なメモリが不足しているか、曲が長すぎます。再生範囲を短くするかCh10を外してください。</string>
+    <string name="midi_percussion_decode_error">端末のMIDI音源から打楽器のPCMを取得できませんでした。Ch10を外して再生してください。</string>
+
+    <string name="auto_pitch_range_title">範囲指定の自動化</string>
+    <string name="auto_pitch_registered">登録された地声の周波数：%1$.1f Hz</string>
+    <string name="auto_pitch_range_pending">再生される楽譜(MIDI含む)毎に範囲が自動的に最適化されます。</string>
+    <string name="auto_pitch_register_title">地声の周波数登録</string>
+    <string name="auto_pitch_register_message">普段の地声で、一定の音程を1秒間伸ばしてください。録音開始を押すと4カウントの後に録音します。</string>
+    <string name="auto_pitch_reuse_message">地声の周波数は%1$.1f Hzで登録済みです。登録済みの周波数を使用しますか？</string>
+    <string name="auto_pitch_reuse">登録済みの周波数を使用</string>
+    <string name="auto_pitch_reregister">再登録</string>
+    <string name="auto_pitch_record_start">録音開始</string>
+    <string name="auto_pitch_count">録音開始まで %1$d カウント</string>
+    <string name="auto_pitch_recording">録音中…（1秒間）</string>
+    <string name="auto_pitch_record_failed">地声を十分に検出できませんでした。マイク権限を確認し、一定の音程で再録音してください。</string>
+    <string name="auto_pitch_no_notes">楽譜に音程のある音符がないため、倍率を自動設定できません。</string>
+    <string name="auto_pitch_octave_midi_message">楽譜の最高音に必要な変換倍率は%1$.2f倍で、上限の15倍を超えています。今回の再生方法を選択してください。</string>
+    <string name="auto_pitch_octave_lower_all">全パートを%1$dオクターブ下げて開始（%2$.2f倍）</string>
+    <string name="auto_pitch_octave_lower_parts">上限を超えたパートだけ下げて開始（%1$.2f倍）</string>
+    <string name="auto_pitch_octave_part_no_reduction">  → 音域制限によりこれ以上下げられません</string>
+    <string name="auto_pitch_octave_parts_header">上限を超えるパート（最高音・必要倍率）</string>
+    <string name="auto_pitch_octave_part_line">Ch%1$d %2$s（トラック%3$d）：%4$s / %5$.2f倍</string>
+    <string name="auto_pitch_octave_title">ピッチ変換倍率の上限を超えています</string>
+    <string name="auto_pitch_octave_message">楽譜の最高音に必要な変換倍率は%1$.2f倍で、上限の15倍を超えています。\n\n今回の再生だけ%2$dオクターブ下げますか？ 必要な倍率は%3$.2f倍になります。</string>
+    <string name="auto_pitch_octave_still_over">既存の音域制限内では15倍以下にできないため、下げた場合も上限15倍で変換されます。</string>
+    <string name="auto_pitch_octave_unavailable">楽譜の最高音に必要な変換倍率は%1$.2f倍です。既存の音域制限内ではこれ以上オクターブを下げられません。上限15倍のまま開始しますか？</string>
+    <string name="auto_pitch_octave_lower">%1$dオクターブ下げて開始</string>
+    <string name="auto_pitch_octave_keep">そのまま開始（上限15倍）</string>
 </resources>

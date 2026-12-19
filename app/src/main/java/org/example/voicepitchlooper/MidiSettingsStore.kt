@@ -12,7 +12,8 @@ internal data class MidiFileSettings(
     val shift: Int,
     val loop: MidiLoop?,
     val legacyBars: Pair<Int, Int>? = null,
-    val boostDb: Int = MidiScore.DEFAULT_BOOST_DB
+    val boostDb: Int = MidiScore.DEFAULT_BOOST_DB,
+    val pendingInitialLoop: Boolean = false
 ) {
     fun loopFor(source: MidiScore): MidiLoop? =
         loop ?: legacyBars?.let { source.legacyBarLoop(it.first, it.second) }
@@ -22,7 +23,8 @@ internal data class MidiFileSettings(
             ?: legacyBars?.let { "bars,${it.first},${it.second}" } ?: "off"
         // Non-numeric metadata in the boosted-parts field is ignored by older readers.
         // Preserve the five-field record and filenames containing newlines.
-        val boostField = (boosted.sorted().map { it.toString() } + "db=$boostDb").joinToString(",")
+        val boostField = (boosted.sorted().map { it.toString() } + "db=$boostDb" +
+            if (pendingInitialLoop) listOf("autoLoop=1") else emptyList()).joinToString(",")
         return listOf(shift.toString(), parts.sorted().joinToString(","),
             boostField, range, filename).joinToString("\n")
     }
@@ -31,6 +33,17 @@ internal data class MidiFileSettings(
         fun initialLoop(saved: MidiFileSettings?, source: MidiScore, parts: Set<Int>): MidiLoop? =
             if (saved == null) source.selectedNoteRange(parts) ?: MidiLoop(0L, source.durationSamples)
             else saved.loopFor(source)
+
+        /** A never-confirmed, empty/drum-only draft must not lock in a whole-song
+         * AB placeholder instead of the first pitched selection's auto range. */
+        fun forPartSelection(saved: MidiFileSettings?, source: MidiScore, filename: String,
+                             parts: Set<Int>, boosted: Set<Int>, shift: Int, boostDb: Int): MidiFileSettings {
+            val needsInitialLoop = saved == null || saved.pendingInitialLoop
+            val hasPitched = source.parts.any { it.id in parts && it.channel != 9 }
+            val loop = initialLoop(if (needsInitialLoop) null else saved, source, parts)
+            return MidiFileSettings(filename, parts, boosted.intersect(parts), shift, loop,
+                boostDb = boostDb, pendingInitialLoop = needsInitialLoop && !hasPitched)
+        }
 
         fun parseParts(value: String): Set<Int> = value.split(',').mapNotNull { it.toIntOrNull() }.toSet()
 
@@ -63,7 +76,8 @@ internal data class MidiFileSettings(
                 ?.coerceIn(MidiScore.MIN_BOOST_DB, MidiScore.MAX_BOOST_DB)
                 ?: MidiScore.DEFAULT_BOOST_DB
             MidiFileSettings(fields[4], parts, parseParts(fields[2]).intersect(parts),
-                fields[0].toInt().coerceIn(-2, 0), loop, legacy, boostDb)
+                fields[0].toInt().coerceIn(-2, 0), loop, legacy, boostDb,
+                pendingInitialLoop = "autoLoop=1" in fields[2].split(','))
         }.getOrNull()
     }
 }
@@ -99,12 +113,14 @@ internal class MidiSettingsStore(private val context: Context, private val prefs
 
     fun last(): Record? = prefs.getString(LAST, null)?.let { find(Uri.parse(it)) }
 
-    fun save(uri: Uri, settings: MidiFileSettings) {
+    fun save(uri: Uri, settings: MidiFileSettings, makeLast: Boolean = true) {
         val edit = prefs.edit()
         // Replace aliases of the same file rather than keeping multiple independent copies.
         records().filter { it.uri != uri && MidiLibrary.sameFile(context, it.uri, uri) }
             .forEach { edit.remove(key(it.uri)) }
-        edit.putString(key(uri), settings.encode()).putString(LAST, uri.toString()).apply()
+        edit.putString(key(uri), settings.encode())
+        if (makeLast) edit.putString(LAST, uri.toString())
+        edit.apply()
     }
 
     /** Call only after a successful full library scan, never on the filtered search results. */

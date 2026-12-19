@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="editor_media_save_note">Apply (top right) saves the score, BPM, media start position and related settings for each media file.</string>
+    <string name="training_media_save_note">The score, BPM, media start position and related settings are saved for each media file when training starts, media is switched or removed, or the screen is left.</string>
+    <string name="media_saved_data_delete_note">When loading media, saved data for files no longer in their original folders is deleted. Data is kept when read access is incomplete.</string>
+    <string name="media_saved_data_saved">Saved score and settings for %1$s</string>
+    <string name="media_saved_data_deleted">Deleted saved data for %1$s</string>
+</resources>

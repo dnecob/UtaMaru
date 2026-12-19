@@ -9,13 +9,25 @@ enum class RestPlaybackMode(val caption: String) {
     HOLD_LAST("直前の音程を維持"),
     SKIP_TO_NEXT("次の音符まで飛ばす"),
     RAW_VOICE("生の声をそのまま出す"),
-    SILENCE("無音にする")
+    SILENCE("無音にする"),
+    HOLD_LAST_SKIP_INITIAL("直前の音程を維持・最初の休符は飛ばす");
+
+    val holdsPreviousPitch: Boolean
+        get() = this == HOLD_LAST || this == HOLD_LAST_SKIP_INITIAL
 }
 
 /** Fill rests in a *temporary playback copy* of the score, never in the saved score.
  * A rest at the start wraps back to the last actual note in the loop.
  */
 object RestPlaybackPlan {
+    /** Initial offset only. Keep the complete written loop (including its leading rests).
+     * This applies to staff voice conversion, not test tones, direct mic or MIDI A/B.
+     */
+    fun initialStep(notes: List<ScoreNote>, mode: RestPlaybackMode): Long =
+        if (mode == RestPlaybackMode.HOLD_LAST_SKIP_INITIAL)
+            notes.indexOfFirst { it.frequency != null }.coerceAtLeast(0).toLong()
+        else 0L
+
     /**
      * Number of beats to jump forward when a rest is encountered, wrapping
      * within the repeated score. Pitched beats return zero; a score containing

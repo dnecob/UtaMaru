@@ -6,7 +6,8 @@ internal fun staffGameValidCount(value: Int): Int? = value.takeIf { it in STAFF_
 /** Nullable count supports existing song records written before count persistence. */
 internal data class StaffGameSavedScore(
     val notes: List<ScoreNote>, val bpm: Double, val offsetMs: Long, val countInBeats: Int? = null,
-    val bgaTransparency: Int = 50
+    val bgaTransparency: Int = 50,
+    val audioKey: String? = null, val audioFile: StaffGameBgmFile? = null, val audioStartMs: Long = 0L
 )
 internal data class StaffGameResolvedSettings(
     val notes: List<ScoreNote>, val bpm: Double, val offsetMs: Long, val countInBeats: Int

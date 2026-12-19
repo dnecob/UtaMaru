@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="rest_hold_skip_initial">直前の音程を維持・最初の休符は飛ばす</string>
+</resources>

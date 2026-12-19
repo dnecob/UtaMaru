@@ -160,6 +160,11 @@ class AudioEngine(
                          directMic: Boolean, midiPlan: MidiPlaybackPlan?,
                          cpuAffinityMode: DspCpuAffinity.Mode, midiVelocityVolumeEnabled: Boolean,
                          shortGapLegatoEnabled: Boolean, midiChordPresenceDb: Int) {
+        // Native MIDI decoding is startup work, never done on the real-time DSP path.
+        val percussion = midiPlan?.percussion?.let {
+            MidiPercussionPcm.prepare(context, it, midiVelocityVolumeEnabled) { !running }
+        }
+        if (!running) return
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         var track: AudioTrack? = null
         var record: AudioRecord? = null
@@ -219,8 +224,14 @@ class AudioEngine(
             val rateBridge = if (nativeRate) VoiceRateBridge24() else null
             val engineFrame = if (nativeRate) NATIVE_FRAME else FRAME
             val detector = if (voiceMode && !directMic) PitchDetector(if (nativeRate) 2 else 4) else null
+            // Use the MIDI single-voice DSP for ordinary converted staff voice.
+            // Keep the original-monitor path and all other engines unchanged.
+            val staffPitch = if (voiceMode && !directMic &&
+                voiceEngine == VoiceEngine.IMPROVED && midiPlan == null &&
+                !originalMonitor && !nearUnityEnabled)
+                StaffPitchRenderer(maxPitchRatio, minPitchRatio, shortGapLegatoEnabled) else null
             val improvedShifter = if (voiceMode && !directMic &&
-                voiceEngine == VoiceEngine.IMPROVED && midiPlan == null)
+                voiceEngine == VoiceEngine.IMPROVED && midiPlan == null && staffPitch == null)
                 PitchShifter(maxPitchRatio, minPitchRatio,
                     enableShortGapLegato = shortGapLegatoEnabled && !originalMonitor && !nearUnityEnabled) else null
             val midiBank = midiPlan?.let { MidiPitchBank(it, maxPitchRatio, minPitchRatio,
@@ -269,6 +280,11 @@ class AudioEngine(
             val scoreActivityDetector = if (voiceMode && !directMic && pauseScoreOnSilence && gate == null)
                 VoiceNoiseGate() else null
             val pauseScoreClock = voiceMode && !directMic && pauseScoreOnSilence
+            // MIDI note selection and drums are both output-domain operations.
+            // Do not use the input-domain hold or the once-only 200 ms clock subtraction.
+            // Keep this identical with and without a selected percussion part.
+            val midiOutputActivity = if (pauseScoreClock && midiBank != null)
+                MidiOutputActivity(8192, FRAME, RATE * SCORE_STARTUP_GRACE_MS / 1000L) else null
             // Ignore tap/startup noise for the first 300ms of captured audio.
             // The score stays on its first note until this grace period ends;
             // audio capture, conversion and transmission continue normally.
@@ -276,14 +292,16 @@ class AudioEngine(
             // Wet/dry latency is known to be 8192 samples in the two Kotlin
             // shifters. Rubber Band has its own variable internal delay.
             val naturalBypass = if (voiceMode && !directMic && native24 == null &&
-                midiPlan == null)
+                midiPlan == null && staffPitch == null)
                 NaturalVoiceBypass(dryLevel = if (voiceEngine == VoiceEngine.STANDARD) 0.82 else 0.90)
                 else null
-            // Keep single-note RMS matching; MIDI uses the raw chord balance.
+            // MIDI and staff's updated PSOLA path use the synthesized level
+            // directly; leave older engines and original monitoring unchanged.
             val restMixer = if (voiceMode && !directMic) RestOutputMixer(
                 delaySamples = if (native24 != null) PitchEngine24Native.OUTPUT_DELAY_48K else 8192,
-                matchImprovedLevel = midiPlan == null && voiceEngine != VoiceEngine.STANDARD) else null
-            val heldNotes = if (voiceMode && !directMic && restMode == RestPlaybackMode.HOLD_LAST)
+                matchImprovedLevel = midiPlan == null && staffPitch == null &&
+                    voiceEngine != VoiceEngine.STANDARD) else null
+            val heldNotes = if (voiceMode && !directMic && restMode.holdsPreviousPitch)
                 RestPlaybackPlan.holdLast(notes) else notes
             // Rest-skipping applies only to live pitch conversion, not score
             // test tones. Keep written rests untouched in the saved score.
@@ -297,7 +315,7 @@ class AudioEngine(
             var engineInput = ShortArray(engineFrame)
             val rawNote = ScoreNote("—", null)
             val networkFrame = ByteArray(FRAME * 2)
-            val midiPcmOutput = if (midiBank != null) ShortArray(FRAME) else null
+            val widePcmOutput = if (midiBank != null || staffPitch != null) ShortArray(FRAME) else null
             // The shared gain envelope preserves smooth changes when the user
             // toggles the manual boost during live audio. At 0 dB the manual
             // OutputBoostProcessor is never invoked: only upward-pitch
@@ -305,8 +323,8 @@ class AudioEngine(
             val outputGainEnvelope = OutputGainEnvelope()
             val highPitchAmplifier = HighPitchGainProcessor(outputGainEnvelope)
             val outputBooster = OutputBoostProcessor(outputGainEnvelope)
-            // Single-note and MIDI HPF operate at 48kHz.
-            val scoreHighPass = if (voiceMode && !directMic && midiPlan == null)
+            // The two wide PSOLA renderers own their per-voice 48kHz HPF.
+            val scoreHighPass = if (voiceMode && !directMic && midiPlan == null && staffPitch == null)
                 ScoreHighPass() else null
             // Score note changes lead engine output by its conversion latency.
             // Each 20ms note entry follows the audio through the corresponding
@@ -324,7 +342,10 @@ class AudioEngine(
             var scoreSampleCount = 0L
             // Extra musical beats passed when skipping rests; the audio clock
             // itself continues at its original pace with no skipped samples.
-            var skippedRestSteps = 0L
+            // Only the new staff mode starts at the first written note. This is a
+            // one-time offset on the existing clock, not a shortened loop or score edit.
+            var skippedRestSteps = if (voiceMode && !directMic && midiPlan == null)
+                RestPlaybackPlan.initialStep(notes, restMode) else 0L
             var scoreVoiceHoldFrames = 0  // 5 x 20ms quiet-frame grace period
             val testSynth = if (voiceMode) null else ScoreToneSynth(notes, bpm, RATE)
             // Advance the score using the actual PCM sample clock, not wall time.
@@ -440,19 +461,35 @@ class AudioEngine(
                 // during startup into the score clock after the 300ms boundary.
                 val scoreStartupGrace = pauseScoreClock && sampleCount < scoreStartupGraceSamples
                 val scoreVoice = if (!pauseScoreClock || scoreStartupGrace) false
-                    else if (gate != null) earlyVoice
-                    else scoreActivityDetector!!.frameHasVoice(inputRms, trackedPitch != null)
-                // Start advancing on the FIRST voice-bearing input frame after
-                // the grace period, without waiting for YIN to settle. Once
-                // speaking, allow short syllable gaps as before.
-                if (pauseScoreClock && scoreVoice) scoreVoiceHoldFrames = 5
-                val advanceScore = !pauseScoreClock ||
-                    (!scoreStartupGrace && scoreVoiceHoldFrames > 0)
+                    else if (gate != null) {
+                        // The MIDI clock must not follow the gate's optional
+                        // breathy-tail grace. Keep that grace for voice audio.
+                        if (midiOutputActivity != null) gate.lastStrongVoice else earlyVoice
+                    }
+                    else {
+                        val decision = scoreActivityDetector!!.frameHasVoice(inputRms, trackedPitch != null)
+                        if (midiOutputActivity != null) scoreActivityDetector.lastStrongVoice else decision
+                    }
+                // MIDI advances on delayed activity rather than current mic activity.
+                // Do not apply the legacy 100 ms quiet-frame grace to MIDI: it
+                // would play drum events after the corresponding voice has ended.
+                // The audible noise gate (including breathy tails) is unchanged.
+                val advanceScore = if (midiOutputActivity != null) {
+                    // MidiPitchBank reads this after optional gap repair and advances
+                    // by the actual active sample count, not a whole input frame.
+                    midiOutputActivity.write(scoreVoice, count)
+                    false
+                } else {
+                    // Preserve the existing staff/non-MIDI timing.
+                    if (pauseScoreClock && scoreVoice) scoreVoiceHoldFrames = 5
+                    !pauseScoreClock || (!scoreStartupGrace && scoreVoiceHoldFrames > 0)
+                }
                 val rawScoreClock = if (pauseScoreClock) scoreSampleCount else sampleCount
-                // Apply the same startup hold to staff and MIDI voice conversion.
-                // Test tones/raw mic stay unchanged. Subtract before loop indexing
-                // so later loops do not reapply the delay.
-                val scoreDelay = if (voiceMode && !directMic) SCORE_DELAY_SAMPLES else 0L
+                // MIDI pause mode already applies the source delay to activity on
+                // every frame. Subtracting the startup offset again would discard
+                // the first 200 ms of active playback. Leave all other modes alone.
+                val scoreDelay = if (midiOutputActivity != null) 0L
+                    else if (voiceMode && !directMic) SCORE_DELAY_SAMPLES else 0L
                 val scoreClock = (rawScoreClock - scoreDelay).coerceAtLeast(0L)
                 val advanceTimeline = advanceScore && rawScoreClock >= scoreDelay
                 // The raw-microphone path does not use score timing or rest logic.
@@ -482,7 +519,7 @@ class AudioEngine(
                     targetNote = heldNotes[noteIndex]
                 }
                 val output: ShortArray
-                var midiWide: DoubleArray? = null
+                var wideOutput: DoubleArray? = null
                 val ratio: Double?
                 if (voiceMode) {
                     if (!directMic && midiBank == null && trackedPitch != null &&
@@ -496,10 +533,15 @@ class AudioEngine(
                     output = if (directMic) captured else if (midiBank != null) {
                         val bankOutput = midiBank.render(engineInput, engineFrame, scoreClock,
                             advanceTimeline, trackedPitch, minPitchRatio, maxPitchRatio, scoreHighPassPercent,
-                            upcomingInputRms)
+                            upcomingInputRms, midiOutputActivity)
                         perf.recordRequiredRatios(midiBank.minRequiredRatio, midiBank.maxRequiredRatio)
-                        midiWide = bankOutput
-                        midiPcmOutput!!
+                        wideOutput = bankOutput
+                        widePcmOutput!!
+                    } else if (staffPitch != null) {
+                        wideOutput = staffPitch.render(engineInput, engineFrame, lastRatio,
+                            trackedPitch, targetNote.frequency, note.frequency != null,
+                            upcomingInputRms, scoreHighPassPercent)
+                        widePcmOutput!!
                     } else {
                         val shifted = when (voiceEngine) {
                         VoiceEngine.IMPROVED -> improvedShifter!!.process(engineInput, engineFrame, lastRatio,
@@ -544,7 +586,7 @@ class AudioEngine(
                 } else if (voiceMode) {
                     // Reuse the RMS already calculated for the pause/noise
                     // gate; only scan here when both options are disabled.
-                    val rms = if (midiWide != null) 0.0 else if (gate != null || pauseScoreClock) inputRms else {
+                    val rms = if (wideOutput != null) 0.0 else if (gate != null || pauseScoreClock) inputRms else {
                         var sumSquares = 0.0
                         for (i in 0 until count) {
                             val v = captured[i].toDouble() / 32768.0
@@ -553,7 +595,7 @@ class AudioEngine(
                         kotlin.math.sqrt(sumSquares / count)
                     }
                     voiceDetected = trackedPitch != null && rms >= 0.008
-                    if (midiWide != null) gate?.process(midiWide, count, voiceDetected = gateVoice)
+                    if (wideOutput != null) gate?.process(wideOutput, count, voiceDetected = gateVoice)
                     else gate?.process(output, count, voiceDetected = gateVoice)
                     // Preserve the old stricter pitch-qualified detection for
                     // dry/wet volume matching; do not pump up unpitched noise.
@@ -564,13 +606,13 @@ class AudioEngine(
                             restMode == RestPlaybackMode.RAW_VOICE -> RestOutputMixer.Selection.RAW
                             else -> RestOutputMixer.Selection.SILENCE
                         }
-                        note.frequency != null || restMode == RestPlaybackMode.HOLD_LAST ->
+                        note.frequency != null || restMode.holdsPreviousPitch ->
                             RestOutputMixer.Selection.SHIFTED
                         restMode == RestPlaybackMode.RAW_VOICE -> RestOutputMixer.Selection.RAW
                         else -> RestOutputMixer.Selection.SILENCE
                     }
-                    // Keep delayed RAW/SILENCE transitions; no MIDI RMS matching.
-                    if (midiWide != null) restMixer!!.mix(midiWide, captured, count, restSelection)
+                    // Keep RAW/SILENCE transitions; no RMS matching on either wide path.
+                    if (wideOutput != null) restMixer!!.mix(wideOutput, captured, count, restSelection)
                     else restMixer!!.mix(output, captured, count,
                         restSelection, voiceDetected = voiceDetected)
                 }
@@ -587,23 +629,28 @@ class AudioEngine(
                     if (hpPercent > 0 || scoreHighPass.needsFadeOut()) {
                         scoreHighPass.process(output, count,
                             if (originalMonitor || (note.frequency == null &&
-                                restMode != RestPlaybackMode.HOLD_LAST)) null else alignedHz,
+                                !restMode.holdsPreviousPitch)) null else alignedHz,
                             hpPercent)
                     }
                 }
                 // Auto-compensate loudness lost on UPWARD pitch shifts only.
                 // Do not apply this to raw mic, test tones, original monitoring
-                // (MIDI voices receive their per-note gain before mixing).
+                // (Both wide PSOLA renderers apply their per-note gain before mixing).
                 // HOLD_LAST rests may still have a pitched voice.
                 val automaticGainRatio = if (voiceMode && !directMic && !originalMonitor &&
-                    midiBank == null &&
-                    (note.frequency != null || restMode == RestPlaybackMode.HOLD_LAST)) ratio
+                    midiBank == null && staffPitch == null &&
+                    (note.frequency != null || restMode.holdsPreviousPitch)) ratio
                     else null
+                // Voice gate, rest mixer, chord EQ and per-note vocal gain have already run.
+                // Use the same output-domain score clock as MidiPitchBank; no second player/clock.
+                if (wideOutput != null && percussion != null) {
+                    percussion.mix(wideOutput, count, scoreClock, advanceTimeline, midiOutputActivity)
+                }
                 val boostDb = outputBoostDb // one volatile read per output frame
                 if (boostDb > 0) {
                     // Positive manual boost: combined automatic and manual gain.
                     // Gain is not peak-limited; PCM conversion saturates at 16-bit bounds.
-                    if (midiWide != null) outputBooster.process(midiWide, count, boostDb, automaticGainRatio)
+                    if (wideOutput != null) outputBooster.process(wideOutput, count, boostDb, automaticGainRatio)
                     else outputBooster.process(output, count, boostDb, automaticGainRatio)
                 } else if ((automaticGainRatio != null && automaticGainRatio.isFinite() &&
                         automaticGainRatio > 1.0) || outputGainEnvelope.needsRelease()) {
@@ -611,15 +658,15 @@ class AudioEngine(
                     // high-pitch amplifier handles upward shifts, plus smooth
                     // release of any gain left when the slider just returned to 0.
                     // A stable unshifted 0 dB frame skips both gain routines.
-                    if (midiWide != null) highPitchAmplifier.process(midiWide, count, automaticGainRatio)
+                    if (wideOutput != null) highPitchAmplifier.process(wideOutput, count, automaticGainRatio)
                     else highPitchAmplifier.process(output, count, automaticGainRatio)
                 }
 
-                // MIDI: the first PCM16 conversion after synthesis and mixing.
-                // No limiter or normalization; saturate only at the actual output boundary.
-                if (midiWide != null) {
+                // Wide PSOLA: the first PCM16 conversion after synthesis, filter,
+                // gate, rest mix and manual gain. Saturate only at the output boundary.
+                if (wideOutput != null) {
                     for (i in 0 until count) {
-                        val sample = midiWide[i]
+                        val sample = wideOutput[i]
                         output[i] = if (sample.isNaN()) 0 else sample.roundToInt()
                             .coerceIn(-32768, 32767).toShort()
                     }
@@ -654,8 +701,10 @@ class AudioEngine(
                     perf.addFrame(beforeWriteNs - dspStartNs)
                 }
                 if (pauseScoreClock) {
-                    if (advanceScore) scoreSampleCount += count
-                    if (!scoreVoice && scoreVoiceHoldFrames > 0) scoreVoiceHoldFrames--
+                    if (midiOutputActivity != null) scoreSampleCount += midiOutputActivity.advancedSamples
+                    else if (advanceScore) scoreSampleCount += count
+                    if (midiOutputActivity == null && !scoreVoice && scoreVoiceHoldFrames > 0)
+                        scoreVoiceHoldFrames--
                 }
                 sampleCount += count
                 // One lightweight UI status every 100ms; the expensive metrics
@@ -673,7 +722,7 @@ class AudioEngine(
                     }
                     val shownNote = if (midiBank != null) midiBank.activeCaption()
                         else if (voiceMode && !directMic && note.frequency == null &&
-                        restMode == RestPlaybackMode.HOLD_LAST)
+                        restMode.holdsPreviousPitch)
                         "休符 → ${targetNote.label}を継続" else note.label
                     onStatus(AudioStatus(shownNote,
                         if (voiceMode && !directMic) targetNote.frequency else if (!voiceMode) note.frequency else null,
@@ -686,6 +735,7 @@ class AudioEngine(
                         if (gate == null) "OFF" else "ON",
                         if (midiBank != null) "MIDIの音符・休符に追従" else
                         if (directMic) "音声加工なし" else when {
+                            staffPitch != null -> "従来処理"
                             naturalBypass == null -> "24kHzネイティブエンジン対象外"
                             originalMonitor -> "原音比較"
                             nearUnityEnabled -> "自然声優先"

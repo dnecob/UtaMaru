@@ -75,7 +75,9 @@ internal fun appendStaffGamePitch(
     while (start < end) {
         val slot = floor(start).toInt()
         val stop = minOf(end, slot + 1.0)
-        val match = staffGamePitchMatches(hz, targetAt(slot), timing.pitchToleranceRatio)
+        val target = targetAt(slot)
+        // Keep voiced rests visible. A null target never matches or scores.
+        val match = staffGamePitchMatches(hz, target, timing.pitchToleranceRatio)
         val last = trace.lastOrNull()
         if (last != null && last.hz == hz && last.matchesTarget == match &&
             kotlin.math.abs(last.endSlot - start) < 1e-8) {
@@ -87,7 +89,7 @@ internal fun appendStaffGamePitch(
     }
 }
 
-/** Score every captured interval, including unvoiced intervals, on the score's
+/** Score pitched notes only. A missed note still counts against the score on the
  * timeline. Lead-in is excluded; intervals crossing slots are split exactly. */
 internal fun staffGameMatchedSlots(
     timing: StaffGameTiming, from: Double, to: Double, hz: Double?,
@@ -101,7 +103,7 @@ internal fun staffGameMatchedSlots(
         val slot = floor(start).toInt()
         val stop = minOf(end, slot + 1.0)
         val target = targetAt(slot)
-        val correct = if (target == null) !voiced else voiced && staffGamePitchMatches(hz!!, target, timing.pitchToleranceRatio)
+        val correct = target != null && voiced && staffGamePitchMatches(hz!!, target, timing.pitchToleranceRatio)
         if (correct) matched += stop - start
         start = stop
     }
@@ -126,16 +128,59 @@ internal fun staffGameCountPresentedFrames(
 internal fun staffGameMinRms(thresholdPercent: Int): Double =
     0.006 * (thresholdPercent.coerceIn(50, 500) / 100.0)
 
+// Keep the original lookahead for rests and hops straddling a rest boundary.
+internal fun staffGameFullyScored(timing: StaffGameTiming, targets: DoubleArray,
+                                 from: Double, to: Double): Boolean {
+    val first = floor(timing.slotAt(from) + 1e-9).toInt()
+    val last = kotlin.math.ceil(timing.slotAt(to) - 1e-9).toInt() - 1
+    if (first < 0 || last < first || last >= targets.size) return false
+    for (i in first..last) if (targets[i] <= 0.0) return false
+    return true
+}
+
+internal class StaffGameAttackFilter(private val emit: (Double, Double, Double?) -> Unit) {
+    private var last: Double? = null
+    private var pending: Double? = null
+    private var start = 0.0
+    private var end = 0.0
+
+    fun push(from: Double, to: Double, hz: Double?, scored: Boolean = false) {
+        val low = pending
+        if (low != null) {
+            val fixed = if (hz != null && hz / low in 1.86..2.15) low * 2 else low
+            emit(start, end, fixed)
+            last = fixed
+            pending = null
+        }
+        val prior = last
+        if (!scored && hz != null && (prior == null || prior / hz in 1.86..2.15)) {
+            pending = hz
+            start = from
+            end = to
+        } else {
+            emit(from, to, hz)
+            last = hz
+        }
+    }
+
+    fun finish() {
+        pending?.let { emit(start, end, it) }
+        pending = null
+    }
+}
+
 /** Game-only input. Reuse the tuned staff pitch detector without changing editor recording. */
 internal class StaffGamePitchCapture(
     private val context: Context,
     private val bpm: Double,
     private val timing: StaffGameTiming,
     private val onPitch: (Double, Double, Double?) -> Unit,
+    private val scoreTargets: DoubleArray,
     private val onDone: (String?) -> Unit,
     private val bgm: StaffGameBgm? = null,
     private val noiseThresholdPercent: Int = 100,
     private val bgaSurface: Surface? = null,
+    private val preparedVideo: StaffVideoPreparation? = null,
     private val onVideoFrame: (Boolean) -> Unit = {},
     private val onVideoSize: (Int, Int) -> Unit = { _, _ -> },
     private val onVideoFallback: () -> Unit = {}
@@ -181,7 +226,7 @@ internal class StaffGamePitchCapture(
         var bgmPlayback: StaffGameBgmPlayback? = null
         var error: String? = null
         try {
-            bgmPlayback = bgm?.let { StaffGameBgmPlayback(context, it, bgaSurface, onVideoFrame, onVideoSize, onVideoFallback) }
+            bgmPlayback = bgm?.let { StaffGameBgmPlayback(context, it, bgaSurface, onVideoFrame, onVideoSize, onVideoFallback, preparedVideo) }
             if (!running) return
             Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
             val minimum = AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO,
@@ -284,6 +329,8 @@ internal class StaffGamePitchCapture(
             // Start at the end of the count-in. For negative offsets, play BGM
             // from its head during the pre-roll and keep feeding the detector,
             // but do not judge pitch until the score's zero boundary.
+            val match = StaffGameOctaveMatch(timing, scoreTargets, onPitch)
+            val attacks = StaffGameAttackFilter(match::accept)
             var samples = countSamples
             var nextPitch = if (samples < scoreStartSamples) scoreStartSamples else
                 (samples / HOP + 1L) * HOP
@@ -304,12 +351,18 @@ internal class StaffGamePitchCapture(
                     val boundary = minOf(nextPitch, endSamples)
                     val take = minOf((amount - offset).toLong(), boundary - samples).toInt()
                     detector.push(pcm, take, offset)
+                    if (samples >= scoreStartSamples) match.write(pcm, offset, take, samples)
                     offset += take
                     samples += take
                     if (samples == boundary) {
                         if (samples > scoreStartSamples) {
-                            val hz = detector.detect()
-                            if (running) onPitch(previousPitch.toDouble() / RATE, samples.toDouble() / RATE, hz)
+                            if (running) {
+                                val from = previousPitch.toDouble() / RATE
+                                val to = samples.toDouble() / RATE
+                                val scored = staffGameFullyScored(timing, scoreTargets, from, to)
+                                val hz = detector.detectForPlay()
+                                if (running) attacks.push(from, to, hz, scored)
+                            }
                         }
                         previousPitch = samples
                         // Resume the existing 40ms capture grid at score zero.
@@ -318,10 +371,12 @@ internal class StaffGamePitchCapture(
                 }
                 clock = Clock(samples, System.nanoTime())
             }
+            if (running) attacks.finish()
         } catch (e: Exception) {
             if (running) error = e.message ?: e.javaClass.simpleName
         } finally {
             running = false
+            preparedVideo?.discard()
             bgmPlayback?.close()
             bgaSurface?.release()
             try { countTrack?.stop() } catch (_: Exception) {}

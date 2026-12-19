@@ -1,0 +1,5 @@
+<resources>
+    <string name="editor_restore_score_title">要覆蓋目前的樂譜嗎？</string>
+    <string name="editor_restore_media_only">僅載入媒體\n保留目前的樂譜（%1$s BPM）</string>
+    <string name="editor_restore_score_action">覆蓋目前的樂譜\n載入已儲存的樂譜（%1$s BPM）</string>
+</resources>

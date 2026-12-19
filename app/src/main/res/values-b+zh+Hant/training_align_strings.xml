@@ -1,0 +1,7 @@
+<resources>
+    <string name="training_align_title">要與五線譜編輯器的媒體開始位置一致嗎？</string>
+    <string name="training_align_positions">五線譜編輯器　%1$+d ms\n訓練模式　%2$+d ms</string>
+    <string name="training_align_limit">指定位置超出播放範圍。選擇「對齊」將調整至 %1$+d ms。</string>
+    <string name="training_align_apply">對齊</string>
+    <string name="training_align_keep">維持原位</string>
+</resources>

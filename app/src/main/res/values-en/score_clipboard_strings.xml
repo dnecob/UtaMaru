@@ -1,0 +1,10 @@
+<resources>
+    <string name="score_pack">Compress and copy</string>
+    <string name="score_unpack">Paste and restore</string>
+    <string name="score_pack_done">Copied (%1$d → %2$d characters)\nLeading 16th rests: %3$d</string>
+    <string name="score_pack_invalid">Check the score and BPM.</string>
+    <string name="score_pack_failed">Could not copy the score.</string>
+    <string name="score_unpack_invalid">Copy the entire compressed score.</string>
+    <string name="score_unpack_done">Score and BPM restored\nLeading 16th rests: %1$d</string>
+    <string name="score_unpack_confirm">Replace the current score and BPM with the clipboard contents?</string>
+</resources>

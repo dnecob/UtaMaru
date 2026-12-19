@@ -80,7 +80,7 @@ internal class MidiPitchBank(
     }
 
     private fun prepareSource(input: ShortArray, length: Int, clock: Long, advance: Boolean,
-                              inputHz: Double?, futureRms: Double) {
+                              inputHz: Double?, futureRms: Double, activity: MidiOutputActivity? = null) {
 
         val ring = source ?: return
 
@@ -95,7 +95,7 @@ internal class MidiPitchBank(
         var readThrough = sourceCursor - 8192L - 1
         for (voice in shifters) readThrough = maxOf(readThrough, voice.sourceReadThrough)
         legato!!.inspect(sourceCursor, length, voiced, futureRms, readThrough, history,
-            activeThroughout(clock, length, advance))
+            activeThroughout(clock, length, advance || activity != null), activity?.repairListener)
         sourceCursor += length
 
     }
@@ -225,24 +225,31 @@ internal class MidiPitchBank(
     /** Renders exactly length 48kHz samples while the separate score clock may be frozen. */
     fun render(input: ShortArray, length: Int, clock: Long, advance: Boolean,
                inputHz: Double?, minRatio: Double, maxRatio: Double,
-               highPassPercent: Int, upcomingInputRms: Double = 0.0): DoubleArray {
+               highPassPercent: Int, upcomingInputRms: Double = 0.0,
+               activity: MidiOutputActivity? = null): DoubleArray {
         require(length in 0..960 && length <= input.size)
         out.fill(0.0, 0, length)
         if (source != null) {
-            prepareSource(input, length, clock, advance, inputHz, upcomingInputRms)
+            prepareSource(input, length, clock, advance, inputHz, upcomingInputRms, activity)
         }
+        // A repair can retroactively mark source samples before this output
+        // frame is rendered. Read activity only after preparing shared history.
+        activity?.read(length)
         coherence.clear()
         var offset = 0
+        var advanced = 0L
         while (offset < length) {
-            val absolute = clock + if (advance) offset.toLong() else 0L
+            val moving = activity?.advancesAt(offset) ?: advance
+            val run = activity?.runLengthAt(offset) ?: (length - offset)
+            val absolute = clock + advanced
             consume(absolute)
             val local = absolute % plan.lengthSamples
             // End exactly at the next note on/off, or song-loop boundary.
-            val toNext = if (!advance) length - offset else {
+            val toNext = if (!moving) run else {
                 val edgeRemaining = if (edgeIndex < plan.edges.size)
                     (plan.edges[edgeIndex].sample - local).coerceAtLeast(1L)
                 else Long.MAX_VALUE
-                minOf((length - offset).toLong(), edgeRemaining,
+                minOf(run.toLong(), edgeRemaining,
                     (plan.lengthSamples - local).coerceAtLeast(1L)).toInt()
             }
             val segment = toNext.coerceAtLeast(1)
@@ -289,7 +296,7 @@ internal class MidiPitchBank(
                 }
             }
             for (i in 0 until segment) {
-                val samplePosition = if (advance) clock + offset + i.toLong() else clock
+                val samplePosition = absolute + if (moving) i.toLong() else 0L
                 var value = 0.0
                 var effectiveVoices = 0.0
                 var strongestDry = 0.0
@@ -336,6 +343,7 @@ internal class MidiPitchBank(
                 dryFilter.process(dry, segment, lowHz, highPassPercent)
             }
             for (i in 0 until segment) out[offset + i] += dry[i]
+            if (moving) advanced += segment
             offset += segment
         }
         return out

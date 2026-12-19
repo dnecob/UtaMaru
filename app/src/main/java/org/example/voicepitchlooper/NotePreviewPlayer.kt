@@ -24,6 +24,19 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
     @Volatile private var scoreBeat = 0
     @Volatile private var scorePosition = 0.0
 
+    // Only the editor reads this clock. Keep the existing timestamp-based
+    // score position for other callers, and never change audio rendering.
+    private class EditorScoreHead(
+        val track: AudioTrack,
+        val synth: ScoreToneSynth,
+        val originFrame: Long,
+        val originSample: Long
+    ) {
+        val clock = EditorPresentationClock(originFrame)
+        fun position() = synth.positionAtSample(originSample + clock.elapsed(track))
+    }
+    @Volatile private var editorScoreHead: EditorScoreHead? = null
+
     fun startScore(notes: List<ScoreNote>, bpm: Double, startBeat: Int = 0) {
         val synth = ScoreToneSynth(notes, bpm, initialBeat = startBeat)
         synchronized(lock) {
@@ -31,6 +44,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
             requestedHz = null
             scoreBeat = startBeat
             scorePosition = startBeat.toDouble()
+            editorScoreHead = null
             scoreSynth = synth
             lock.notifyAll()
         }
@@ -38,6 +52,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
 
     fun stopScore() {
         synchronized(lock) {
+            editorScoreHead = null
             scoreSynth = null
             requestedHz = null
             lock.notifyAll()
@@ -46,6 +61,14 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
 
     fun currentScoreBeat(): Int = scoreBeat
     fun currentScorePosition(): Double = scorePosition
+
+    /** Editor animation only: sample the playback head directly on each UI frame. */
+    fun currentEditorScorePosition(): Double {
+        val clock = editorScoreHead ?: return scorePosition
+        val position = clock.position()
+        // A stop/start/seek may have replaced the session while reading the head.
+        return if (editorScoreHead === clock) position else scorePosition
+    }
     private val worker = Thread({ audioLoop() }, "utamaru-note-preview").apply {
         isDaemon = true
         start()
@@ -55,6 +78,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
         if (hz !in 30.0..2500.0 || closed) return
         synchronized(lock) {
             if (closed) return
+            editorScoreHead = null
             scoreSynth = null
             requestedHz = hz
             expiresAtNs = System.nanoTime() + durationMs.coerceIn(20, 10_000) * 1_000_000L
@@ -73,6 +97,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
         closed = true
         synchronized(lock) {
             requestedHz = null
+            editorScoreHead = null
             scoreSynth = null
             lock.notifyAll()
         }
@@ -118,6 +143,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
             // including idle silence, so a new score has an exact track-frame origin.
             var writtenFrames = 0L
             var activeScore: ScoreToneSynth? = null
+            var activeEditorHead: EditorScoreHead? = null
             var scoreStartFrame = 0L
             var scoreStartSample = 0L
             var lastPresentedFrame = 0L
@@ -140,14 +166,22 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
                     activeScore = score
                     scoreStartFrame = writtenFrames
                     scoreStartSample = score?.sampleCount ?: 0L
+                    activeEditorHead = score?.let {
+                        EditorScoreHead(output, it, scoreStartFrame, scoreStartSample)
+                    }
+                    synchronized(lock) {
+                        if (scoreSynth === score) editorScoreHead = activeEditorHead
+                    }
                 }
                 if (score != null) {
                     score.render(pcm)
                     writeBlock()
+                    val clock = checkNotNull(activeEditorHead).clock
+                    clock.written = writtenFrames
                     // A rendered/written frame may still be in the output queue.
                     // Prefer the hardware presentation timestamp; use the playback
                     // head when a timestamp is not yet available on this device.
-                    val hasTimestamp = output.getTimestamp(timestamp)
+                    val hasTimestamp = clock.capture(output, timestamp)
                     val now = System.nanoTime()
                     val presented = ScorePlaybackClock.presentedFrame(
                         writtenFrames, lastPresentedFrame,
@@ -215,6 +249,7 @@ class NotePreviewPlayer(@Suppress("UNUSED_PARAMETER") context: Context) : AutoCl
         } catch (e: Exception) {
             if (!closed) Log.w("UtaMaru", "Note preview unavailable", e)
         } finally {
+            editorScoreHead = null
             try { track?.stop() } catch (_: Exception) { }
             try { track?.release() } catch (_: Exception) { }
         }

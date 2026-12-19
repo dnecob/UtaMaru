@@ -1,0 +1,13 @@
+<resources>
+    <string name="training_audio_choose">別音声を選択</string>
+    <string name="training_audio_reset">元の音声に戻す</string>
+    <string name="training_audio_original">動画の音声を使用中</string>
+    <string name="training_audio_silent">音声なし</string>
+    <string name="training_audio_using">別音声：%1$s</string>
+    <string name="training_audio_missing">別音声が見つかりません。選び直すか、元の音声に戻してください。</string>
+    <string name="training_audio_folders">Download・Music・Movies フォルダから音声を選択してください。動画の音声はミュートされます。別音声は保存済みの開始位置（未保存なら0秒）から再生します。現在の譜面と開始位置は音声ファイルにも保存され、メインで使うときも共有されます。</string>
+    <string name="training_audio_position">別音声の開始位置（秒）</string>
+    <string name="training_audio_info">別音声開始 %1$+.3f秒  /  長さ %2$.3f秒</string>
+    <string name="training_audio_note">譜面の先頭が0秒です。マイナスで譜面より早く、プラスで遅く再生します。動画の位置は変わりません。</string>
+</resources>
+

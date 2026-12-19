@@ -1,0 +1,10 @@
+<resources>
+    <string name="score_pack">圧縮してコピー</string>
+    <string name="score_unpack">貼り付けて復元</string>
+    <string name="score_pack_done">コピーしました（%1$d文字 → %2$d文字）\n冒頭の十六分休符 %3$d個</string>
+    <string name="score_pack_invalid">楽譜とBPMを確認してください</string>
+    <string name="score_pack_failed">コピーできませんでした</string>
+    <string name="score_unpack_invalid">圧縮した楽譜を先頭から末尾までコピーしてください。</string>
+    <string name="score_unpack_done">楽譜とBPMを復元しました\n冒頭の十六分休符 %1$d個</string>
+    <string name="score_unpack_confirm">現在の楽譜とBPMをクリップボードの内容で置き換えます。</string>
+</resources>

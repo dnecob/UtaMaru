@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="staff_bgm_add">BGM・動画追加</string>
-    <string name="staff_bgm_remove">BGM・動画解除</string>
+    <string name="staff_bgm_add">メディアファイル追加</string>
+    <string name="staff_bgm_remove">メディアファイル解除</string>
     <string name="staff_bgm_save">音ゲー譜面保存</string>
     <string name="staff_bgm_load">音ゲー譜面呼び出し</string>
     <string name="staff_bgm_permission">音声または動画ファイルの読み取り権限が必要です。</string>

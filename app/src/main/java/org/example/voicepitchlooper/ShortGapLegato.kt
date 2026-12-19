@@ -32,7 +32,8 @@ internal class ShortGapLegato(private val ring: FloatArray) {
     private fun quietThreshold(rms: Double) = (rms * 0.22).coerceIn(0.0025, 0.006)
 
     fun inspect(start: Long, length: Int, hz: Double?, futureRms: Double,
-                latestRead: Long, voicedHistory: ByteArray, enabled: Boolean) {
+                latestRead: Long, voicedHistory: ByteArray, enabled: Boolean,
+                onRepair: ((Long, Long) -> Unit)? = null) {
         if (!enabled || length % 240 != 0 || (inspectedUntil >= 0L && start != inspectedUntil)) {
             gap = -1L; lastEnd = -1L; enabledFrom = -1L; inspectedUntil = -1L
             if (!enabled || length % 240 != 0) return
@@ -57,7 +58,7 @@ internal class ShortGapLegato(private val ring: FloatArray) {
                     // Retain 10ms before the next detected consonant; extend at most 100ms.
                     val fill = minOf(maxFillSamples, duration - consonantMarginSamples)
                     if (duration <= maxGapSamples && fill >= 480 && resumes)
-                        repair(gap, fill, latestRead, voicedHistory)
+                        repair(gap, fill, latestRead, voicedHistory, onRepair)
                     gap = -1L; lastEnd = -1L
                 } else if (p + 240 - gap > maxGapSamples) {
                     gap = -1L; lastEnd = -1L
@@ -130,7 +131,8 @@ internal class ShortGapLegato(private val ring: FloatArray) {
 
     private fun smooth(n: Int, d: Int): Double = fadeTable[if (n >= d) 1024 else if (n <= 0) 0 else n * 1024 / d]
 
-    private fun repair(quietStart: Long, fill: Int, latestRead: Long, voicedHistory: ByteArray) {
+    private fun repair(quietStart: Long, fill: Int, latestRead: Long, voicedHistory: ByteArray,
+                       onRepair: ((Long, Long) -> Unit)?) {
         // Up to 80ms back, but never rewrite already-read source history.
         val desiredEarliest = maxOf(quietStart - 3840, enabledFrom + 480)
         val earliest = maxOf(desiredEarliest, latestRead + 1)
@@ -194,5 +196,8 @@ internal class ShortGapLegato(private val ring: FloatArray) {
             ring[idx] = (ring[idx] * (1.0 - mix) + wave * mix).toFloat()
             if (mix > 0.0) voicedHistory[idx] = 1
         }
+        // Only report the genuinely extended quiet interval, not the original
+        // vowel or the reserved 10ms consonant margin. PCM is unchanged.
+        onRepair?.invoke(quietStart, quietStart + fill - 1L)
     }
 }

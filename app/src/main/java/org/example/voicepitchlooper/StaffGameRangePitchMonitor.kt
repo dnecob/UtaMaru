@@ -17,6 +17,7 @@ internal class StaffGameRangePitchMonitor(
     private val noiseThresholdPercent: Int = 100
 ) {
     @Volatile private var running = false
+    @Volatile var recording: RangeRecording? = null
     fun start() {
         running = true
         Thread({ capture() }, "utamaru-range-mic").start()
@@ -41,23 +42,28 @@ internal class StaffGameRangePitchMonitor(
             check(record.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord initialization failed" }
             val detector = PitchDetector(downsampleFactor = 2, minHz = 30.0, maxHz = 2100.0,
                 analysisRate = 24_000.0, minRms = staffGameMinRms(noiseThresholdPercent), yinThreshold = 0.20,
-                yinFallbackThreshold = 0.30, analysisWindowSize = 2048, octaveCorrection = true)
+                yinFallbackThreshold = 0.30, analysisWindowSize = 2048, octaveCorrection = true, gameOctaveGuard = true)
             if (!running) return
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "AudioRecord start failed" }
             val pcm = ShortArray(block)
             var sinceUpdate = 0
+            val frame = ShortArray(1920)
+            var session: RangeRecording? = null
             while (running) {
-                val amount = record.read(pcm, 0, block, AudioRecord.READ_NON_BLOCKING)
+                val amount = record.read(pcm, 0, minOf(block, 1920 - sinceUpdate), AudioRecord.READ_NON_BLOCKING)
                 if (!running) break
                 check(amount >= 0) { "AudioRecord read: $amount" }
                 if (amount == 0) { Thread.sleep(4L); continue }
+                if (sinceUpdate == 0) session = recording
+                if (session != null) pcm.copyInto(frame, sinceUpdate, 0, amount)
                 detector.push(pcm, amount)
                 sinceUpdate += amount
-                // 80 ms display updates, same detector/window as gameplay, no audio retained.
-                if (sinceUpdate >= 3840) {
-                    sinceUpdate %= 3840
+                // Match the 40 ms training hop even when the recorder returns partial blocks.
+                if (sinceUpdate == 1920) {
+                    sinceUpdate = 0
                     val hz = detector.detect()
+                    session?.append(frame, hz)
                     if (running) onPitch(hz)
                 }
             }
@@ -67,6 +73,7 @@ internal class StaffGameRangePitchMonitor(
             running = false
             try { mic?.stop() } catch (_: Exception) {}
             try { mic?.release() } catch (_: Exception) {}
+            recording?.finish()
             onDone(error)
         }
     }

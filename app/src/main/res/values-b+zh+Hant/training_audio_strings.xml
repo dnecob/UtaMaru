@@ -1,0 +1,13 @@
+<resources>
+    <string name="training_audio_choose">選擇其他音訊</string>
+    <string name="training_audio_reset">恢復原音</string>
+    <string name="training_audio_original">使用影片原音</string>
+    <string name="training_audio_silent">無音訊</string>
+    <string name="training_audio_using">替代音訊：%1$s</string>
+    <string name="training_audio_missing">找不到替代音訊。請重新選擇或恢復原音。</string>
+    <string name="training_audio_folders">請從 Download、Music 或 Movies 選擇音訊以取代影片原音。僅載入已儲存的開始位置，預設為 0 秒。目前的樂譜和位置也會儲存至該音訊的紀錄，與主媒體共用。</string>
+    <string name="training_audio_position">替代音訊開始位置（秒）</string>
+    <string name="training_audio_info">替代音訊 %1$+.3f 秒 / 長度 %2$.3f 秒</string>
+    <string name="training_audio_note">樂譜開頭為 0 秒。負值提早播放，正值延後播放。影片位置不變。</string>
+</resources>
+

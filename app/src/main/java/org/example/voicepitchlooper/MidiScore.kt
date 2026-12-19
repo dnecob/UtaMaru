@@ -18,6 +18,12 @@ data class MidiPart(
     val caption: String get() = "Ch${channel + 1}  $name  (${count}音・${maxChord}和音)"
 }
 
+/** Whole-score bounds after the existing global MIDI octave setting. */
+internal data class MidiPartPitchBounds(val part: MidiPart, val lowPitch: Int, val highPitch: Int) {
+    val lowHz: Double get() = 440.0 * 2.0.pow((lowPitch - 69) / 12.0)
+    val highHz: Double get() = 440.0 * 2.0.pow((highPitch - 69) / 12.0)
+}
+
 /** Precompiled, actually playable notes. For HOLD_LAST the end time already includes filled gaps. */
 data class MidiVelocityChange(val offsetSample: Long, val velocity: Int)
 
@@ -44,7 +50,18 @@ class MidiPlaybackPlan(
     val peakVoices: Int,
     val partCount: Int,
     val boostedParts: Set<Int> = emptySet(),
-    val boostDb: Int = MidiScore.DEFAULT_BOOST_DB
+    val boostDb: Int = MidiScore.DEFAULT_BOOST_DB,
+    val percussion: MidiPercussionPlan? = null
+)
+
+/** Source ranges in the original 24kHz MIDI timeline, in playback order. */
+data class MidiPercussionSpan(val sourceStart: Long, val length: Long)
+data class MidiPercussionTrack(val nativeMidi: ByteArray, val gain: Double)
+data class MidiPercussionPlan(
+    val sourceStart: Long, val sourceEnd: Long,
+    val spans: List<MidiPercussionSpan>,
+    val normalVelocityTracks: List<MidiPercussionTrack>,
+    val fixedVelocityTracks: List<MidiPercussionTrack>
 )
 
 /** Entire parsing and rest-plan construction run before microphone capture starts. */
@@ -118,19 +135,61 @@ class MidiScore private constructor(
         return merged.sortedBy { it.id }
     }
 
+    /** Whole score, selected pitched parts only; independent of AB range and rests. */
+    internal fun selectedPartPitchBounds(selected: Set<Int>, octaveShift: Int): List<MidiPartPitchBounds> {
+        val pitched = parts.filter { it.id in selected && it.channel != 9 }
+        val bounds = pitched.associate { it.id to (Int.MAX_VALUE to Int.MIN_VALUE) }.toMutableMap()
+        for (note in rawNotes) {
+            val previous = bounds[note.partId] ?: continue
+            if (note.end > note.start) bounds[note.partId] =
+                minOf(previous.first, note.pitch) to maxOf(previous.second, note.pitch)
+        }
+        return pitched.mapNotNull { part ->
+            val (low, high) = bounds.getValue(part.id)
+            if (low > high) null else MidiPartPitchBounds(part, low + octaveShift * 12, high + octaveShift * 12)
+        }
+    }
+
+    internal fun selectedPitchBounds(selected: Set<Int>, octaveShift: Int,
+                                     partOctavesDown: Map<Int, Int> = emptyMap()): Pair<Double, Double>? {
+        val bounds = selectedPartPitchBounds(selected, octaveShift)
+        if (bounds.isEmpty()) return null
+        return bounds.minOf { it.lowHz / 2.0.pow(partOctavesDown[it.part.id] ?: 0) } to
+            bounds.maxOf { it.highHz / 2.0.pow(partOctavesDown[it.part.id] ?: 0) }
+    }
+
+    /** Highest transposed note of each selected pitched part over the whole score. */
+    internal fun selectedPartHighNotes(selected: Set<Int>, octaveShift: Int): List<Pair<MidiPart, MidiPlaybackNote>> =
+        selectedPartPitchBounds(selected, octaveShift).map {
+            it.part to MidiPlaybackNote(0, it.highPitch, 0L, 0L)
+        }
+
     /** Build a completed timeline with automatically sized polyphony, including rest handling and optional time-range clipping, exactly once. */
     fun prepare(selected: Set<Int>, restMode: RestPlaybackMode = RestPlaybackMode.HOLD_LAST,
                 octaveShift: Int = 0,
                 boostedParts: Set<Int> = emptySet(),
                 loop: MidiLoop? = null,
-                boostDb: Int = DEFAULT_BOOST_DB): MidiPlaybackPlan {
+                boostDb: Int = DEFAULT_BOOST_DB,
+                partOctavesDown: Map<Int, Int> = emptyMap()): MidiPlaybackPlan {
         require(octaveShift in -2..2) { "オクターブ移調は-2〜+2の範囲で指定してください" }
         require(selected.isNotEmpty()) { "MIDIのパートを選択してください" }
         require(selected.all { id -> parts.any { it.id == id } }) { "MIDIのパート指定が不正です" }
         require(selected.containsAll(boostedParts)) { "ブースト対象は選択済みパートに限ります" }
         require(boostDb in MIN_BOOST_DB..MAX_BOOST_DB) { "Invalid MIDI part boost" }
         val boostGain = 10.0.pow(boostDb / 20.0)
-        val chosen = rawNotes.filter { it.partId in selected }
+        val pitched = parts.filter { it.id in selected && it.channel != 9 }.mapTo(hashSetOf()) { it.id }
+        require(pitched.isNotEmpty()) { "音程変換するパートを1つ以上選択してください" }
+        // Temporary per-part transposition must precede duplicate-pitch merging.
+        // Part IDs distinguish tracks even when they share a MIDI channel.
+        require(partOctavesDown.keys.all { it in pitched })
+        require(partOctavesDown.values.all { it in 0..(octaveShift + 2) })
+        if (partOctavesDown.isNotEmpty()) {
+            require(selectedPartPitchBounds(selected, octaveShift).all {
+                it.lowPitch - 12 * (partOctavesDown[it.part.id] ?: 0) >= 0 && it.highPitch <= 127
+            })
+        }
+        val drums = selected - pitched
+        val chosen = rawNotes.filter { it.partId in pitched }
         require(chosen.isNotEmpty()) { "選択したパートに音符がありません" }
 
         // Compare note endings at original MIDI ticks, never at rounded PCM samples.
@@ -188,7 +247,7 @@ class MidiScore private constructor(
                 continue
             }
             if (!s.isGap) { held = IntArray(0); continue }
-            if (restMode == RestPlaybackMode.HOLD_LAST && held.isNotEmpty()) {
+            if (restMode.holdsPreviousPitch && held.isNotEmpty()) {
                 for (idx in held) {
                     val n = chosen[idx]
                     if (n.end <= s.begin) {
@@ -199,8 +258,8 @@ class MidiScore private constructor(
         }
         val intervals = ArrayList<Interval>(chosen.size)
         chosen.forEachIndexed { i, n ->
-            if (n.end > n.start) intervals.add(Interval(i, n.pitch, n.start,
-                if (restMode == RestPlaybackMode.HOLD_LAST) extendedEnd[i] else n.end,
+            if (n.end > n.start) intervals.add(Interval(i, n.pitch - 12 * (partOctavesDown[n.partId] ?: 0), n.start,
+                if (restMode.holdsPreviousPitch) extendedEnd[i] else n.end,
                 n.end, n.velocity, if (n.partId in boostedParts) boostGain else 1.0))
         }
         val merged = mergeOverlappingPitches(intervals)
@@ -299,7 +358,33 @@ class MidiScore private constructor(
             peak = maxOf(peak, activeCount)
         }
         require(peak > 0) { "指定範囲に再生可能なMIDI音符がありません" }
-        return MidiPlaybackPlan(playback, resultEdges, length.coerceAtLeast(1L), peak, selected.size, boostedParts.toSet(), boostDb)
+        // The drum stream never participates in pitch, HOLD, SKIP or peak-voice calculations.
+        // Map the compacted score clock back to the original MIDI clock without re-timing drums.
+        val percussion = if (drums.isEmpty()) null else {
+            val spans = ArrayList<MidiPercussionSpan>()
+            if (restMode == RestPlaybackMode.SKIP_TO_NEXT) {
+                for (note in clipped.sortedBy { it.startSample }) {
+                    val start = range.first + note.startSample
+                    val end = range.first + note.endSample
+                    val last = spans.lastOrNull()
+                    if (last != null && start <= last.sourceStart + last.length) {
+                        spans[spans.lastIndex] = last.copy(length = maxOf(last.length, end - last.sourceStart))
+                    } else spans.add(MidiPercussionSpan(start, end - start))
+                }
+            } else spans.add(MidiPercussionSpan(range.first, length))
+            check(spans.sumOf { it.length } == length)
+            // Render boosted and unboosted drums separately so gain is applied in PCM,
+            // not approximated by changing MIDI velocity or clipping the synth's samples.
+            fun tracks(useVelocity: Boolean): List<MidiPercussionTrack> = listOf(
+                (drums - boostedParts) to 1.0, (drums intersect boostedParts) to boostGain
+            ).mapNotNull { (ids, gain) ->
+                if (ids.isEmpty()) null else preparePercussionNativeMidi(ids, range.second, useVelocity)
+                    ?.let { MidiPercussionTrack(it, gain) }
+            }
+            MidiPercussionPlan(range.first, range.second, spans, tracks(true), tracks(false))
+        }
+        return MidiPlaybackPlan(playback, resultEdges, length.coerceAtLeast(1L), peak, selected.size,
+            boostedParts.toSet(), boostDb, percussion)
     }
 
     private data class BarSegment(val start: Long, val end: Long, val unitNumerator: Long,
@@ -356,7 +441,8 @@ class MidiScore private constructor(
 
     /** Real note boundaries of all selected parts, before any rest filling. */
     internal fun selectedNoteRange(selected: Set<Int>): MidiLoop? {
-        val notes = rawNotes.filter { it.partId in selected && it.end > it.start }
+        val pitched = parts.filter { it.channel != 9 && it.id in selected }.mapTo(hashSetOf()) { it.id }
+        val notes = rawNotes.filter { it.partId in pitched && it.end > it.start }
         if (notes.isEmpty()) return null
         val start = notes.minOf { it.start }; val end = notes.maxOf { it.end }
         val map = samplesAtTicks(listOf(start, end))
@@ -396,7 +482,8 @@ class MidiScore private constructor(
     fun prepareSelectedNativeMidi(selected: Set<Int>, shift: Int, loop: MidiLoop?, preview: MidiPreview,
                                   useVelocity: Boolean = true, seekPosition: Long? = null,
                                   wrapAfterSeek: Boolean = true): ByteArray {
-        require(selected.isNotEmpty() && selected.all { id -> parts.any { it.id == id && it.channel != 9 } })
+        require(selected.all { id -> parts.any { it.id == id } } &&
+            parts.any { it.id in selected && it.channel != 9 })
         val ranges = previewTimeline(loop, preview, seekPosition, wrapAfterSeek).ranges
         val notes = rawNotes.filter { it.partId in selected && it.end > it.start }
         val selectedParts = parts.filter { it.id in selected }
@@ -412,7 +499,8 @@ class MidiScore private constructor(
         data class Msg(val tick: Long, val order: Int, val bytes: ByteArray)
         fun ms(sample: Long) = (sample + 12) / 24
         for (part in selectedParts) {
-            val ch = if (available.remove(part.channel)) part.channel else if (available.isNotEmpty()) available.removeAt(0) else part.channel
+            val ch = if (part.channel == 9) 9 else if (available.remove(part.channel)) part.channel
+                else if (available.isNotEmpty()) available.removeAt(0) else part.channel
             val pr = selectedPrograms.filter { it.track == part.track && it.channel == part.channel }.sortedBy { it.tick }
             val pn = notes.filter { it.partId == part.id }
             val messages = ArrayList<Msg>()
@@ -428,7 +516,7 @@ class MidiScore private constructor(
                 for (n in pn) {
                     val start = maxOf(from, times.getValue(n.start)); val end = minOf(to, times.getValue(n.end))
                     if (end <= start) continue
-                    val pitch = n.pitch + shift * 12
+                    val pitch = if (part.channel == 9) n.pitch else n.pitch + shift * 12
                     require(pitch in 0..127) { "移調後のMIDI音程が0〜127の範囲外です。オクターブ設定を変更してください" }
                     val on = ms(base + start - from); val off = ms(base + end - from)
                     if (off <= on) continue
@@ -444,6 +532,56 @@ class MidiScore private constructor(
             }
             writeVlq(data, ms(base) - last); data.write(byteArrayOf(0xff.toByte(), 0x2f, 0)); track(data.toByteArray())
         }
+        return out.toByteArray()
+    }
+
+    /** Native GM channel 10 only, with the same resolved tempo map as the pitch plan.
+     * No leading trim, rest filling, pitch transpose or per-event time accumulation.
+     * Use the same 1 ms SMF grid as native A/B preview (rounding at absolute times).
+     * Drums before A are retained so that tails at A are not retriggered. */
+    private fun preparePercussionNativeMidi(ids: Set<Int>, endSample: Long,
+                                            useVelocity: Boolean): ByteArray? {
+        val notes = rawNotes.filter { it.partId in ids && it.end > it.start }
+        if (notes.isEmpty()) return null
+        val selectedParts = parts.filter { it.id in ids }
+        val kitPrograms = programs.filter { pr -> selectedParts.any { it.track == pr.track && it.channel == pr.channel } }
+        val times = samplesAtTicks(notes.flatMap { listOf(it.start, it.end) } + kitPrograms.map { it.tick })
+        data class Msg(val tick: Long, val order: Int, val bytes: ByteArray)
+        fun ms(sample: Long) = (sample + 12L) / 24L
+        val endMs = ms(endSample)
+        val messages = ArrayList<Msg>()
+        for (note in notes) {
+            val start = times.getValue(note.start)
+            val end = minOf(times.getValue(note.end), endSample)
+            if (start >= end) continue
+            val on = ms(start)
+            // Retain even an extremely short valid percussion event on the native grid.
+            if (on >= endMs) continue
+            val off = maxOf(on + 1L, ms(end)).coerceAtMost(endMs)
+            messages.add(Msg(on, 2, byteArrayOf(0x99.toByte(), note.pitch.toByte(),
+                (if (useVelocity) note.velocity else 100).toByte())))
+            messages.add(Msg(off, 0, byteArrayOf(0x89.toByte(), note.pitch.toByte(), 0)))
+        }
+        if (messages.isEmpty()) return null
+        for (program in kitPrograms) {
+            val tick = ms(times.getValue(program.tick))
+            if (tick < endMs) messages.add(Msg(tick, 1, byteArrayOf(0xc9.toByte(), program.value.toByte())))
+        }
+        val data = ByteArrayOutputStream()
+        // 500 PPQ at 120 BPM = 1 ms/tick. GM drum channel and program changes; no vendor SysEx.
+        data.write(byteArrayOf(0, 0xff.toByte(), 0x51, 3, 7, 0xa1.toByte(), 0x20))
+        var last = 0L
+        for (msg in messages.sortedWith(compareBy<Msg> { it.tick }.thenBy { it.order })) {
+            writeVlq(data, msg.tick - last)
+            data.write(msg.bytes)
+            last = msg.tick
+        }
+        writeVlq(data, endMs - last)
+        data.write(byteArrayOf(0xff.toByte(), 0x2f, 0))
+        val out = ByteArrayOutputStream()
+        out.write("MThd".toByteArray(Charsets.US_ASCII)); writeInt32(out, 6)
+        writeInt16(out, 0); writeInt16(out, 1); writeInt16(out, 500)
+        out.write("MTrk".toByteArray(Charsets.US_ASCII)); writeInt32(out, data.size()); data.writeTo(out)
         return out.toByteArray()
     }
 
