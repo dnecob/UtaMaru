@@ -13,7 +13,8 @@ internal data class MidiFileSettings(
     val loop: MidiLoop?,
     val legacyBars: Pair<Int, Int>? = null,
     val boostDb: Int = MidiScore.DEFAULT_BOOST_DB,
-    val pendingInitialLoop: Boolean = false
+    val pendingInitialLoop: Boolean = false,
+    val partOctaves: Map<Int, Int> = emptyMap()
 ) {
     fun loopFor(source: MidiScore): MidiLoop? =
         loop ?: legacyBars?.let { source.legacyBarLoop(it.first, it.second) }
@@ -24,6 +25,7 @@ internal data class MidiFileSettings(
         // Non-numeric metadata in the boosted-parts field is ignored by older readers.
         // Preserve the five-field record and filenames containing newlines.
         val boostField = (boosted.sorted().map { it.toString() } + "db=$boostDb" +
+            partOctaves.toSortedMap().map { (id, shift) -> "oct=$id:$shift" } +
             if (pendingInitialLoop) listOf("autoLoop=1") else emptyList()).joinToString(",")
         return listOf(shift.toString(), parts.sorted().joinToString(","),
             boostField, range, filename).joinToString("\n")
@@ -77,7 +79,13 @@ internal data class MidiFileSettings(
                 ?: MidiScore.DEFAULT_BOOST_DB
             MidiFileSettings(fields[4], parts, parseParts(fields[2]).intersect(parts),
                 fields[0].toInt().coerceIn(-2, 0), loop, legacy, boostDb,
-                pendingInitialLoop = "autoLoop=1" in fields[2].split(','))
+                pendingInitialLoop = "autoLoop=1" in fields[2].split(','),
+                partOctaves = fields[2].split(',').mapNotNull { token ->
+                    if (!token.startsWith("oct=")) return@mapNotNull null
+                    val id = token.substringAfter('=').substringBefore(':').toIntOrNull() ?: return@mapNotNull null
+                    val shift = token.substringAfter(':', "").toIntOrNull() ?: return@mapNotNull null
+                    if (id >= 0 && shift in -5..3 && shift != 0) id to shift else null
+                }.toMap())
         }.getOrNull()
     }
 }

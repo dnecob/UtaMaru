@@ -1,0 +1,3 @@
+<resources>
+    <string name="staff_editor_cleanup_note">搜尋完成後，會刪除未列出檔案的五線譜編輯資料，包括未連接的 SD 卡上的檔案。訓練資料及原始檔案會保留。</string>
+</resources>

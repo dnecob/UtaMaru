@@ -183,6 +183,7 @@ internal class StaffGamePitchCapture(
     private val preparedVideo: StaffVideoPreparation? = null,
     private val onVideoFrame: (Boolean) -> Unit = {},
     private val onVideoSize: (Int, Int) -> Unit = { _, _ -> },
+    private val recording: TrainingRecording? = null,
     private val onVideoFallback: () -> Unit = {}
 ) {
     companion object {
@@ -350,6 +351,8 @@ internal class StaffGamePitchCapture(
                 while (offset < amount && running) {
                     val boundary = minOf(nextPitch, endSamples)
                     val take = minOf((amount - offset).toLong(), boundary - samples).toInt()
+                    // nextPitch splits the pre-roll at slot zero. Reads end at endSamples.
+                    if (samples >= scoreStartSamples) recording?.append(pcm, offset, take)
                     detector.push(pcm, take, offset)
                     if (samples >= scoreStartSamples) match.write(pcm, offset, take, samples)
                     offset += take
@@ -376,6 +379,7 @@ internal class StaffGamePitchCapture(
             if (running) error = e.message ?: e.javaClass.simpleName
         } finally {
             running = false
+            recording?.finish()
             preparedVideo?.discard()
             bgmPlayback?.close()
             bgaSurface?.release()

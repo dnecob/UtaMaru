@@ -1,0 +1,3 @@
+<resources>
+    <string name="staff_editor_cleanup_note">When the scan finishes, editor data for files not listed is deleted, including files on disconnected SD cards. Training data and original files are kept.</string>
+</resources>

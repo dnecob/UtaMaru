@@ -11,7 +11,7 @@ import java.util.zip.CRC32;
  * The model and its rounding rules are part of the wire format. */
 final class ScoreUm3 {
     private static final String ALPHABET =
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;<=>?@^_`{|}~";
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+-;[=]?@^_`{|}~";
     private static final String[] NAMES =
         {"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
     private static final int LIMIT = 16384, N = 73, SCALE = 32768, LOW = 1 << 23;

@@ -1,0 +1,3 @@
+<resources>
+    <string name="staff_editor_cleanup_note">フォルダから削除・リネームされた音声ファイルに対する五線譜編集用データは自動的にリセットされます。</string>
+</resources>

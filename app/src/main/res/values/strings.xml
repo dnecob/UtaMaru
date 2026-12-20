@@ -84,7 +84,7 @@
     <string name="midi_start_settings">この設定で開始</string>
     <string name="midi_saved_file">保存したMIDI</string>
     <string name="midi_octave_change">MIDIオクターブ変更</string>
-    <string name="midi_octave_all">MIDIのオクターブ変更（全選択パート共通）</string>
+    <string name="midi_octave_all">選択パートのオクターブ一括変更</string>
     <string name="midi_octave_minus2">−2オクターブ</string>
     <string name="midi_octave_minus1">−1オクターブ</string>
     <string name="midi_octave_original">変更なし（原曲）</string>

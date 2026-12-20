@@ -75,8 +75,6 @@ class MainActivity : Activity() {
     private var midiChosenParts: Set<Int> = emptySet()
     private var midiLoop: MidiLoop? = null
     private var legacyMidiLoopBars: Pair<Int, Int>? = null
-    private var midiOctaveShift = 0
-    private var midiPlanOctaveShift: Int? = null
     private var midiBoostedParts: Set<Int> = emptySet()
     private var midiPartBoostDb = MidiScore.DEFAULT_BOOST_DB
     private var midiFileName = ""
@@ -1211,15 +1209,13 @@ class MainActivity : Activity() {
         if (midiSource == null && midiUri != null) {
             try {
                 // Keep a saved MIDI editable even if its playback preparation fails.
-                midiSource = readMidi(midiUri!!)
+                midiSource = readMidi(midiUri!!).restoreOctaves(midiSettingsStore.find(midiUri)?.settings)
                 midiPlan = null
                 midiPlanRestMode = null
-                midiPlanOctaveShift = null
             } catch (_: Exception) {
                 midiSource = null
                 midiPlan = null
                 midiPlanRestMode = null
-                midiPlanOctaveShift = null
             }
         }
         if (midiSource == null) {
@@ -1266,7 +1262,7 @@ class MainActivity : Activity() {
 
     private inner class MidiLoopControls(
         private val source: MidiScore, private val parts: Set<Int>,
-        initial: MidiLoop?, private val shift: () -> Int
+        initial: MidiLoop?
     ) {
         private val total = source.durationSamples
         private val noteRange = source.selectedNoteRange(parts)
@@ -1292,7 +1288,6 @@ class MainActivity : Activity() {
         private val buttons = mutableListOf<Button>()
         private var playing: Button? = null
         private var playingMode: MidiPreview? = null
-        private var playingShift: Int? = null
         private var playingWrapRemaining = false
         private var shownTimeStep = -1L
         private val playbackTime = label(getString(R.string.midi_loop_current_time, "—"), 14f, bold = true).apply {
@@ -1410,7 +1405,6 @@ class MainActivity : Activity() {
                 buttons.getOrNull(i)?.setText(id)
             playing = null
             playingMode = null
-            playingShift = null
             playingWrapRemaining = false
             rangeSlider.previewPlaying = false
             rangeSlider.setPlaybackPosition(null)
@@ -1418,32 +1412,24 @@ class MainActivity : Activity() {
             playbackTime.text = getString(R.string.midi_loop_current_time, "—")
         }
         fun stop() { stopMidiPartPreview(); resetButtons() }
-        fun onOctaveChanged(newShift: Int) {
-            val button = playing ?: return
-            val mode = playingMode ?: return
-            if (playingShift == newShift || !enabled.isChecked || midiPartPreviewPlayer == null) return
-            // The native preview MIDI is transposed when built; restart the same
-            // A/B audition so a change during playback also takes effect.
-            startPreview(button, mode, newShift)
-        }
         fun onVelocityChanged() {
             val button = playing ?: return
             val mode = playingMode ?: return
             if (!enabled.isChecked || midiPartPreviewPlayer == null) return
             // Rebuild the same preview with the newly saved velocity setting.
-            startPreview(button, mode, shift())
+            startPreview(button, mode)
         }
         private fun play(button: Button, mode: MidiPreview) {
             if (playing === button && midiPartPreviewPlayer != null) { stop(); return }
-            startPreview(button, mode, shift())
+            startPreview(button, mode)
         }
         private fun seekPreview(position: Long) {
             val button = playing ?: return
             val mode = playingMode ?: return
             if (!enabled.isChecked || midiPartPreviewPlayer == null) return
-            startPreview(button, mode, playingShift ?: shift(), position, playingWrapRemaining)
+            startPreview(button, mode, position, playingWrapRemaining)
         }
-        private fun startPreview(button: Button, mode: MidiPreview, octaveShift: Int,
+        private fun startPreview(button: Button, mode: MidiPreview,
                                  seekPosition: Long? = null, wrapAfterSeek: Boolean = true) {
             stop()
             try {
@@ -1451,7 +1437,6 @@ class MainActivity : Activity() {
                 val player = MidiPartPreviewPlayer(applicationContext)
                 midiPartPreviewPlayer = player; playing = button; button.setText(R.string.midi_loop_stop)
                 playingMode = mode
-                playingShift = octaveShift
                 val timeline = source.previewTimeline(loop, mode, seekPosition, wrapAfterSeek)
                 playingWrapRemaining = timeline.ranges.size > 1
                 rangeSlider.previewPlaying = true
@@ -1460,7 +1445,7 @@ class MainActivity : Activity() {
                 playbackTime.text = getString(R.string.midi_loop_current_time, MidiTimeRange.format(start))
                 val useVelocity = getSharedPreferences(AUDIO_PREFS, MODE_PRIVATE)
                     .getBoolean(MIDI_VELOCITY_VOLUME, false)
-                player.playSelected(source, parts, octaveShift, loop, mode, useVelocity = useVelocity,
+                player.playSelected(source, parts, 0, loop, mode, useVelocity = useVelocity,
                     seekPosition = seekPosition, wrapAfterSeek = wrapAfterSeek, onPosition = { position, wrapRemaining ->
                     if (midiPartPreviewPlayer === player) {
                         playingWrapRemaining = wrapRemaining
@@ -1534,8 +1519,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, 0, 1f))
     }
 
-    private fun showSavedMidiSettings(target: OutputTarget,
-                                      initialShift: Int = midiOctaveShift) {
+    private fun showSavedMidiSettings(target: OutputTarget) {
         val source = midiSource ?: return
         if (source.parts.none { it.id in midiChosenParts && it.channel != 9 }) {
             // A saved draft may contain only drums, or no parts at all.
@@ -1544,7 +1528,7 @@ class MainActivity : Activity() {
             return
         }
         showMidiSettings(target, source, midiUri, midiFileName, midiChosenParts,
-            initialShift, midiBoostedParts, midiPartBoostDb, savedMidiLoop(source))
+            midiBoostedParts, midiPartBoostDb, savedMidiLoop(source))
     }
 
     private fun midiLibraryPermission(): String =
@@ -1683,17 +1667,6 @@ class MainActivity : Activity() {
         return MidiScore.parse(bytes.toByteArray())
     }
 
-    private fun createMidiOctaveSpinner(shift: Int): OutlinedSpinner = OutlinedSpinner(this).apply {
-        minimumHeight = dp(48)
-        contentDescription = UiLanguage.text(this@MainActivity, "MIDIオクターブ変更")
-        adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item,
-            listOf("−2オクターブ", "−1オクターブ", "変更なし（原曲）")
-                .map { UiLanguage.text(this@MainActivity, it) }).also {
-            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        }
-        setSelection(shift.coerceIn(-2, 0) + 2)
-    }
-
     private fun stopMidiPartPreview() {
         midiPartPreviewPlayer?.stop()
         midiPartPreviewPlayer = null
@@ -1702,12 +1675,11 @@ class MainActivity : Activity() {
     private fun chooseMidiParts(target: OutputTarget, source: MidiScore? = midiSource,
                                 uri: Uri? = midiUri, filename: String = midiFileName,
                                 saved: MidiFileSettings? = midiSettingsStore.find(uri)?.settings,
-                                preferredOctaveShift: Int = saved?.shift ?: 0,
                                 preferredParts: Set<Int> = saved?.parts ?: emptySet(),
                                 preferredBoosted: Set<Int> = saved?.boosted ?: emptySet(),
                                 preferredBoostDb: Int = saved?.boostDb ?: MidiScore.DEFAULT_BOOST_DB) {
         if (active) return
-        val chosenSource = source ?: return
+        var chosenSource = source?.restoreOctaves(saved) ?: return
         stopMidiPartPreview()
         val states = IntArray(chosenSource.parts.size) {
             val id = chosenSource.parts[it].id
@@ -1719,6 +1691,7 @@ class MainActivity : Activity() {
         }
         var boostDb = preferredBoostDb.coerceIn(MidiScore.MIN_BOOST_DB, MidiScore.MAX_BOOST_DB)
         var nextButton: Button? = null
+        val bulkOctave = Button(this).apply { setText(R.string.midi_octave_all) }
         fun hasPitchedSelection() = chosenSource.parts.indices.any { index ->
             states[index] != 0 && chosenSource.parts[index].channel != 9
         }
@@ -1795,7 +1768,9 @@ class MainActivity : Activity() {
                     1 -> blue
                     else -> muted
                 })
-                check.contentDescription = partCaption + when (state) {
+                val oct = chosenSource.partOctaves[part.id] ?: 0
+                caption.text = octaveCaption(partCaption, oct)
+                check.contentDescription = caption.text.toString() + when (state) {
                     2 -> " / Boost +${boostDb}dB"
                     1 -> " / ON"
                     else -> " / OFF"
@@ -1805,6 +1780,7 @@ class MainActivity : Activity() {
                 states[index] = (states[index] + 1) % 3
                 updateCheck()
                 nextButton?.isEnabled = hasPitchedSelection()
+                bulkOctave.isEnabled = hasPitchedSelection()
                 boost.removeCallbacks(hideBoost)
                 boost.visibility = if (states[index] == 2) View.VISIBLE else View.INVISIBLE
                 if (states[index] == 2) boost.postDelayed(hideBoost, 1000L)
@@ -1813,6 +1789,22 @@ class MainActivity : Activity() {
             refreshChecks.add { updateCheck() }
             check.setOnClickListener { cycleCheck() }
             caption.setOnClickListener { cycleCheck() }
+            if (part.channel != 9) caption.onOctaveHold {
+                val choices = chosenSource.octaveChoices(part.id)
+                val current = chosenSource.partOctaves[part.id] ?: 0
+                AlertDialog.Builder(this).setTitle("Ch${part.channel + 1}  ${part.name}")
+                    .setSingleChoiceItems(choices.map { octaveLabel(it) }.toTypedArray(),
+                        choices.indexOf(current)) { dialog, which ->
+                        val value = choices[which]
+                        if (value != current) {
+                            stopMidiPartPreview()
+                            previewButtons.forEach { it.text = "▶"; it.isSelected = false }
+                            chosenSource = chosenSource.setOctaveFor(setOf(part.id), value)
+                            updateCheck()
+                        }
+                        dialog.dismiss()
+                    }.setNegativeButton(android.R.string.cancel, null).show()
+            }
             val playButton = Button(this).apply {
                 text = "▶"
                 textSize = 14f
@@ -1870,8 +1862,29 @@ class MainActivity : Activity() {
             isFillViewport = false
             addView(list)
         }
+        bulkOctave.isEnabled = hasPitchedSelection()
+        bulkOctave.setOnClickListener {
+            val ids = chosenSource.parts.filterIndexed { index, part ->
+                states[index] != 0 && part.channel != 9
+            }.mapTo(linkedSetOf()) { it.id }
+            if (ids.isEmpty()) return@setOnClickListener
+            val choices = chosenSource.octaveChoices(ids)
+            val common = ids.map { chosenSource.partOctaves[it] ?: 0 }.distinct().singleOrNull()
+            AlertDialog.Builder(this).setTitle(R.string.midi_octave_all)
+                .setSingleChoiceItems(choices.map { octaveLabel(it) }.toTypedArray(),
+                    common?.let { choices.indexOf(it) } ?: -1) { dialog, index ->
+                    val value = choices[index]
+                    if (value != common) {
+                        stopMidiPartPreview()
+                        previewButtons.forEach { it.text = "▶"; it.isSelected = false }
+                        chosenSource = chosenSource.setOctaveFor(ids, value)
+                        refreshChecks.forEach { it() }
+                    }
+                    dialog.dismiss()
+                }.setNegativeButton(android.R.string.cancel, null).show()
+        }
         val maxListHeight = minOf(dp(444),
-            ((resources.displayMetrics.heightPixels * 0.672f).toInt() - dp(112)).coerceAtLeast(dp(96)),
+            ((resources.displayMetrics.heightPixels * 0.672f).toInt() - dp(160)).coerceAtLeast(dp(96)),
             dp(10 + chosenSource.parts.size * 72))
         val boostValue = label("+$boostDb dB", 14f, true, boostColor).apply {
             gravity = Gravity.END
@@ -1920,6 +1933,7 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(previewVelocityCheck, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(bulkOctave, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(scroll, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight))
         }
@@ -1929,7 +1943,7 @@ class MainActivity : Activity() {
             val boosted = chosenSource.parts.filterIndexed { index, _ -> states[index] == 2 }
                 .mapTo(linkedSetOf()) { it.id }
             return MidiFileSettings.forPartSelection(saved, chosenSource, filename, chosen,
-                boosted, preferredOctaveShift, boostDb)
+                boosted, 0, boostDb).copy(partOctaves = chosenSource.partOctaves)
         }
         var partSavedOnExit = false
         fun savePartsOnExit(): MidiFileSettings {
@@ -1960,17 +1974,17 @@ class MainActivity : Activity() {
                     // Validate selected parts at original pitch before opening octave settings.
                     chosenSource.prepare(chosen, restMode, boostedParts = boosted, boostDb = boostDb)
                     showMidiSettings(target, chosenSource, uri, filename, chosen,
-                        snapshot.shift, boosted, snapshot.boostDb, snapshot.loop)
+                        boosted, snapshot.boostDb, snapshot.loop)
                 } catch (e: Exception) {
                     AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIパートの確認"))
                         .setMessage(UiLanguage.text(this, e.message ?: "パートを選択できませんでした"))
                         .setPositiveButton(UiLanguage.text(this, "パート選択に戻る")) { _, _ ->
                             chooseMidiParts(target, chosenSource, uri, filename,
-                                snapshot, snapshot.shift, chosen, boosted, snapshot.boostDb)
+                                snapshot, chosen, boosted, snapshot.boostDb)
                         }
                         .setOnCancelListener {
                             chooseMidiParts(target, chosenSource, uri, filename,
-                                snapshot, snapshot.shift, chosen, boosted, snapshot.boostDb)
+                                snapshot, chosen, boosted, snapshot.boostDb)
                         }
                         .show()
                 }
@@ -1982,26 +1996,14 @@ class MainActivity : Activity() {
 
     /** One settings screen for both newly selected and previously saved MIDI files. */
     private fun showMidiSettings(target: OutputTarget, source: MidiScore, uri: Uri?,
-                                 filename: String, chosen: Set<Int>, initialShift: Int,
+                                 filename: String, chosen: Set<Int>,
                                  boosted: Set<Int>, boostDb: Int, initialLoop: MidiLoop?) {
-        val octaveSpinner = createMidiOctaveSpinner(initialShift)
-        val controls = MidiLoopControls(source, chosen, initialLoop) { octaveSpinner.selectedItemPosition - 2 }
-        octaveSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?,
-                                        position: Int, id: Long) {
-                if (position in 0..2) controls.onOctaveChanged(position - 2)
-            }
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) { }
-        }
+        val controls = MidiLoopControls(source, chosen, initialLoop)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(8), dp(22), dp(0))
             addView(label("${filename.ifBlank { getString(R.string.midi_saved_file) }}\n" +
                 "${chosen.size}パート選択済み", 15f))
-            addView(label("MIDIのオクターブ変更（全選択パート共通）", 14f),
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(12) })
-            addOutlinedSpinner(this, octaveSpinner)
             addMidiVelocityVolumeSetting(this) { controls.onVelocityChanged() }
             addMidiChordPresenceSetting(this)
             addView(controls.view)
@@ -2012,11 +2014,9 @@ class MainActivity : Activity() {
             .setView(panel)
             .create()
         var settingsSavedOnExit = false
-        fun currentShift() = octaveSpinner.selectedItemPosition.takeIf { it in 0..2 }
-            ?.let { it - 2 } ?: initialShift
         fun saveSettingsOnExit(compiled: MidiPlaybackPlan? = null): MidiFileSettings {
             val snapshot = MidiFileSettings(filename, chosen, boosted.intersect(chosen),
-                currentShift(), controls.selection(), boostDb = boostDb)
+                0, controls.selection(), boostDb = boostDb, partOctaves = source.partOctaves)
             if (!settingsSavedOnExit) {
                 saveMidiSelection(source, uri, snapshot, compiled)
                 settingsSavedOnExit = true
@@ -2038,9 +2038,8 @@ class MainActivity : Activity() {
         })
         actions.add("この設定で開始" to {
             try {
-                val shift = currentShift()
                 val loop = controls.selection()
-                val compiled = source.prepare(chosen, restMode, shift, boosted, loop, boostDb)
+                val compiled = source.prepare(chosen, restMode, 0, boosted, loop, boostDb)
                 saveSettingsOnExit(compiled)
                 controls.stop()
                 dialog.dismiss()
@@ -2079,34 +2078,29 @@ class MainActivity : Activity() {
         midiFileName = settings.filename
         midiPlan = compiled
         midiPlanRestMode = if (compiled != null) restMode else null
-        midiPlanOctaveShift = if (compiled != null) settings.shift else null
         midiChosenParts = settings.parts.toSet()
-        midiOctaveShift = settings.shift
         midiBoostedParts = settings.boosted.intersect(settings.parts)
         midiPartBoostDb = settings.boostDb
     }
 
-    private fun startPreparedMidi(target: OutputTarget, shift: Int = midiOctaveShift) {
+    private fun startPreparedMidi(target: OutputTarget) {
         try {
             val source = midiSource ?: error("MIDIの再生パートを選択してください")
             val compiled = if (midiPlan != null && midiPlanRestMode == restMode &&
-                               midiPlanOctaveShift == shift &&
                                midiPlan!!.boostedParts == midiBoostedParts &&
                                midiPlan!!.boostDb == midiPartBoostDb) midiPlan!!
-                           else source.prepare(midiChosenParts, restMode, shift, midiBoostedParts, midiLoop, midiPartBoostDb)
+                           else source.prepare(midiChosenParts, restMode, 0, midiBoostedParts, midiLoop, midiPartBoostDb)
             midiPlan = compiled
             midiPlanRestMode = restMode
-            midiPlanOctaveShift = shift
-            midiOctaveShift = shift
             requestMicThenBegin(target, directMic = false, midiMode = true)
         } catch (e: Exception) {
             AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIの再生準備に失敗"))
                 .setMessage(UiLanguage.text(this, e.message ?: "MIDIの設定を確認してください"))
                 .setPositiveButton(UiLanguage.text(this, "パート選択に戻る")) { _, _ -> chooseMidiParts(target) }
                 .setNegativeButton(UiLanguage.text(this, "MIDI設定に戻る")) { _, _ ->
-                    showSavedMidiSettings(target, shift)
+                    showSavedMidiSettings(target)
                 }
-                .setOnCancelListener { showSavedMidiSettings(target, shift) }
+                .setOnCancelListener { showSavedMidiSettings(target) }
                 .show()
         }
     }
@@ -2119,21 +2113,18 @@ class MainActivity : Activity() {
         midiSource = null
         midiPlan = null
         midiPlanRestMode = null
-        midiPlanOctaveShift = null
         midiLoop = null
         legacyMidiLoopBars = null
         midiFileName = ""
         midiChosenParts = emptySet()
         midiBoostedParts = emptySet()
         midiPartBoostDb = MidiScore.DEFAULT_BOOST_DB
-        midiOctaveShift = 0
     }
 
     private fun restoreMidiSelection() {
         val record = midiSettingsStore.last() ?: return
         val settings = record.settings
         midiUri = record.uri
-        midiOctaveShift = settings.shift
         midiLoop = settings.loop
         legacyMidiLoopBars = settings.legacyBars
         midiFileName = settings.filename
@@ -2269,7 +2260,7 @@ class MainActivity : Activity() {
             if (autoPitchDialog != null) return
             val effectiveRange = if (autoPitchEnabled && voiceMode && !directMic) {
                 val bounds = if (selectedMidi != null) {
-                    midiSource?.selectedPitchBounds(midiChosenParts, midiOctaveShift)
+                    midiSource?.selectedPitchBounds(midiChosenParts, 0)
                 } else {
                     val pitches = score.mapNotNull { it.frequency }
                     if (pitches.isEmpty()) null else pitches.minOrNull()!! to pitches.maxOrNull()!!
@@ -2282,7 +2273,7 @@ class MainActivity : Activity() {
                 val requiredUpper = AutoPitchRange.requiredUpper(referenceHz, bounds.second)
                 // Stay inside the existing score octave range and the MIDI octave setting (-2..0).
                 val maxDown = if (selectedMidi != null) {
-                    var allowed = (midiOctaveShift + 2).coerceAtLeast(0)
+                    var allowed = 2
                     val lowestMidiHz = 440.0 * Math.pow(2.0, -69.0 / 12.0)
                     while (allowed > 0 && AutoPitchRange.loweredHz(bounds.first, allowed) < lowestMidiHz * (1.0 - 1e-10)) allowed--
                     allowed
@@ -2291,8 +2282,8 @@ class MainActivity : Activity() {
                     val down = AutoPitchRange.suggestedDownOctaves(referenceHz, bounds.second, maxDown)
                     if (selectedMidi != null) {
                         val source = requireNotNull(midiSource)
-                        val partBounds = source.selectedPartPitchBounds(midiChosenParts, midiOctaveShift)
-                        val partDown = AutoPitchRange.suggestedMidiPartDown(referenceHz, partBounds, midiOctaveShift)
+                        val partBounds = source.selectedPartPitchBounds(midiChosenParts, 0)
+                        val partDown = AutoPitchRange.suggestedMidiPartDown(referenceHz, partBounds, 0)
                         val overLimitParts = partBounds.mapNotNull { partBounds ->
                             val ratio = AutoPitchRange.requiredUpper(referenceHz, partBounds.highHz)
                             if (ratio <= 15.0) null else {
@@ -2317,7 +2308,7 @@ class MainActivity : Activity() {
                             })
                         }
                         if (partDown.isNotEmpty()) {
-                            val shifted = requireNotNull(source.selectedPitchBounds(midiChosenParts, midiOctaveShift, partDown))
+                            val shifted = requireNotNull(source.selectedPitchBounds(midiChosenParts, 0, partDown))
                             val after = AutoPitchRange.requiredUpper(referenceHz, shifted.second)
                             val caption = getString(R.string.auto_pitch_octave_lower_parts, after) +
                                 if (after > 15.0) "\n" + getString(R.string.auto_pitch_octave_still_over) else ""
@@ -2337,8 +2328,8 @@ class MainActivity : Activity() {
                         // The settings screen saved the current MIDI before calling begin().
                         // Return to part selection with that original (not auto-transposed) snapshot.
                         val selection = MidiFileSettings(midiFileName, midiChosenParts,
-                            midiBoostedParts, midiOctaveShift, midiLoop, legacyMidiLoopBars,
-                            boostDb = midiPartBoostDb)
+                            midiBoostedParts, 0, midiLoop, legacyMidiLoopBars,
+                            boostDb = midiPartBoostDb, partOctaves = source.partOctaves)
                         val uri = midiUri
                         val returnToParts = {
                             chooseMidiParts(target, source, uri, selection.filename, selection)
@@ -2386,9 +2377,9 @@ class MainActivity : Activity() {
                     val source = requireNotNull(midiSource)
                     // Recompile from original parts; already merged notes cannot be shifted by part.
                     // Do not change the saved selection, octave, loop or cached original plan.
-                    selectedMidi = source.prepare(midiChosenParts, restMode, midiOctaveShift,
+                    selectedMidi = source.prepare(midiChosenParts, restMode, 0,
                         midiBoostedParts, midiLoop, midiPartBoostDb, confirmedAutoPartOctavesDown)
-                    requireNotNull(source.selectedPitchBounds(midiChosenParts, midiOctaveShift,
+                    requireNotNull(source.selectedPitchBounds(midiChosenParts, 0,
                         confirmedAutoPartOctavesDown))
                 } else {
                     if (down > 0) {

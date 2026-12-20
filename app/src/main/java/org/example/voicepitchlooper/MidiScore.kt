@@ -67,14 +67,76 @@ data class MidiPercussionPlan(
 /** Entire parsing and rest-plan construction run before microphone capture starts. */
 class MidiScore private constructor(
     val parts: List<MidiPart>,
-    private val rawNotes: List<RawNote>,
+    private val originalNotes: List<RawNote>,
     private val tempoChanges: List<Tempo>,
     private val meters: List<Meter>,
     private val programs: List<Program>,
     private val ppq: Int,
     private val endTick: Long,
-    private val originalMidi: ByteArray
+    private val originalMidi: ByteArray,
+    internal val partOctaves: Map<Int, Int> = emptyMap()
 ) {
+    // Always derive from the original pitches, even when reopening a saved selection.
+    private val rawNotes = if (partOctaves.isEmpty()) originalNotes else originalNotes.map { n ->
+        val shift = partOctaves[n.partId] ?: 0
+        if (shift == 0) n else n.copy(pitch = n.pitch + 12 * shift)
+    }
+
+    private val pitchRanges by lazy {
+        val ranges = mutableMapOf<Int, IntRange>()
+        for (n in originalNotes) {
+            val r = ranges[n.partId]
+            if (r == null) ranges[n.partId] = n.pitch..n.pitch
+            else if (n.pitch !in r) ranges[n.partId] = minOf(r.first,n.pitch)..maxOf(r.last,n.pitch)
+        }
+        ranges
+    }
+
+    internal fun octaveChoices(id: Int) = octaveChoices(setOf(id))
+
+    internal fun octaveChoices(ids: Set<Int>): List<Int> {
+        val ranges = parts.filter { it.id in ids && it.channel != 9 }.mapNotNull { pitchRanges[it.id] }
+        if (ranges.isEmpty()) return listOf(0)
+        return (3 downTo -3).filter { shift ->
+            ranges.all { it.first + shift * 12 >= 0 && it.last + shift * 12 <= 127 }
+        }
+    }
+
+    internal fun setOctaveFor(ids: Set<Int>, value: Int): MidiScore {
+        require(value in octaveChoices(ids))
+        val updated = partOctaves.toMutableMap()
+        for (part in parts) if (part.id in ids && part.channel != 9) {
+            if (value == 0) updated.remove(part.id) else updated[part.id] = value
+        }
+        return withPartOctaves(updated)
+    }
+
+    internal fun restoreOctaves(saved: MidiFileSettings?): MidiScore {
+        if (saved == null) return this
+        val values = saved.partOctaves.toMutableMap()
+        // Fold the old global setting into previously selected pitched parts once.
+        if (saved.shift != 0) for (part in parts) {
+            if (part.channel == 9 || part.id !in saved.parts) continue
+            val shift = (values[part.id] ?: 0) + saved.shift
+            val range = pitchRanges[part.id] ?: continue
+            if (range.first + 12 * shift >= 0) values[part.id] = shift
+        }
+        return withPartOctaves(values)
+    }
+
+    internal fun withPartOctaves(values: Map<Int, Int>): MidiScore {
+        if (values == partOctaves) return this
+        // Old -3 individual plus -2 global may legitimately be below -3.
+        val valid = parts.filter { it.channel != 9 }.mapNotNull { part ->
+            val shift = values[part.id] ?: return@mapNotNull null
+            val r = pitchRanges[part.id] ?: return@mapNotNull null
+            if (shift in -5..3 && shift != 0 && r.first + 12 * shift >= 0 &&
+                r.last + 12 * shift <= 127) part.id to shift else null
+        }.toMap()
+        return MidiScore(parts, originalNotes, tempoChanges, meters, programs, ppq, endTick,
+            originalMidi, valid)
+    }
+
     private data class RawNote(val partId: Int, val pitch: Int, val start: Long, val end: Long, val velocity: Int)
     private data class Meter(val tick: Long, val beats: Int, val denominatorPower: Int)
     private data class Program(val track: Int, val channel: Int, val tick: Long, val value: Int)
@@ -680,6 +742,12 @@ class MidiScore private constructor(
                             if (command == 0xb0 && a in listOf(7, 11, 39, 43)) continue
                             val bytes = if (b < 0) byteArrayOf(status.toByte(), a.toByte())
                                 else byteArrayOf(status.toByte(), a.toByte(), b.toByte())
+                            // Solo preview reads original MIDI events, including running status.
+                            if (command == 0x80 || command == 0x90 || command == 0xa0) {
+                                val key = a + 12 * (partOctaves[partId] ?: 0)
+                                if (key !in 0..127) continue
+                                bytes[1] = key.toByte()
+                            }
                             // Force standard GM bank 0 instead of vendor-specific GS/XG banks.
                             if (command == 0xb0 && a in listOf(0, 32)) bytes[2] = 0
                             // A zero-velocity Note On is a Note Off, even in fixed-velocity mode.

@@ -165,6 +165,8 @@ class PianoRollEditor(
     private lateinit var gameControls: LinearLayout
     private var editingScrollY = 0
     private lateinit var gamePlayButton: Button
+    private lateinit var gameRecButton: Button
+    private var gameRecording = false
     private lateinit var gamePlayRow: LinearLayout
     private lateinit var gameResultLabel: TextView
     private var gameResultAnimator: ValueAnimator? = null
@@ -557,8 +559,10 @@ class PianoRollEditor(
     private fun setGamePlaybackUi() {
         if (!::gamePlayButton.isInitialized) return
         val busy = gameCapture != null
-        gamePlayButton.text = if (gameRunning) "■Stop" else "▶Play"
-        gamePlayButton.isEnabled = gameRunning || !busy
+        gamePlayButton.text = if (gameRunning && !gameRecording) "■Stop" else "▶Play"
+        gamePlayButton.isEnabled = !busy || (gameRunning && !gameRecording)
+        gameRecButton.text = if (gameRunning && gameRecording) "■Stop" else "● REC＋Play"
+        gameRecButton.isEnabled = !busy || (gameRunning && gameRecording)
         gameModeButton.isEnabled = !busy
         gridButtons.forEach { it.isEnabled = !busy }
         gameTempoButtons.forEach { it.isEnabled = !busy }
@@ -632,9 +636,9 @@ class PianoRollEditor(
     private var gameBgm: StaffGameBgm? = null
     private val gameBgmStore = StaffGameBgmStore(activity)
     // A still-open clip must not recreate a record deleted by a later library scan.
-    private val missingMediaKeys = mutableSetOf<String>()
+    private val missingTrainingKeys = mutableSetOf<String>()
 
-    private fun cleanupMissingMedia(scan: StaffGameBgmScan) {
+    private fun cleanupMissingTrainingMedia(scan: StaffGameBgmScan) {
         // Refresh the URI even if the file was re-indexed. Preserve the saved
         // key on a missing or inaccessible track so the original cannot leak.
         val current = gameBgm
@@ -649,15 +653,29 @@ class PianoRollEditor(
                 updateBgmUi()
             }
         }
-        missingMediaKeys.removeAll(scan.presentKeys)
-        val keys = gameBgmStore.savedKeys() + mediaScoreStore.savedKeys() +
-            listOfNotNull(gameBgm?.file?.key, editorMedia?.file?.takeUnless { it.volume == "recording" }?.key)
+        missingTrainingKeys.removeAll(scan.presentKeys)
+        val keys = gameBgmStore.savedKeys() + listOfNotNull(gameBgm?.file?.key)
         val missing = scan.missingKeys(keys)
-        missingMediaKeys.addAll(missing)
-        val deleted = linkedSetOf<String>()
-        try { deleted.addAll(gameBgmStore.removeSaved(missing)) } catch (e: Exception) { errorToast(e) }
-        try { deleted.addAll(mediaScoreStore.removeSaved(missing)) } catch (e: Exception) { errorToast(e) }
-        // One notification per distinct file, even if both editor and training data existed.
+        missingTrainingKeys.addAll(missing)
+        try { notifyDeletedMedia(gameBgmStore.removeSaved(missing)) }
+        catch (e: Exception) { errorToast(e) }
+    }
+
+    // Only the currently open clip could re-create an absent editor record on Apply.
+    private var missingEditorKey: String? = null
+
+    private fun cleanupMissingEditorMedia(entries: List<StaffGameBgmFile>) {
+        // Use the entire successful scan, including an empty result, before UI filtering.
+        val present = entries.mapTo(hashSetOf()) { it.key }
+        missingEditorKey = editorMedia?.file?.takeUnless { it.volume == "recording" }
+            ?.key?.takeUnless { it in present }
+        try {
+            val missing = mediaScoreStore.savedKeys() - present
+            notifyDeletedMedia(mediaScoreStore.removeSaved(missing))
+        } catch (e: Exception) { errorToast(e) }
+    }
+
+    private fun notifyDeletedMedia(deleted: Set<String>) {
         deleted.sorted().forEach { key ->
             Toast.makeText(activity, activity.getString(R.string.media_saved_data_deleted,
                 savedMediaDisplayName(key)), Toast.LENGTH_SHORT).show()
@@ -775,7 +793,7 @@ class PianoRollEditor(
                     loading.dismiss()
                     gameBgmDialog = null
                     result.fold(onSuccess = { scan ->
-                        cleanupMissingMedia(scan)
+                        cleanupMissingTrainingMedia(scan)
                         val entries = if (audioOnly) scan.entries.filterNot { it.isVideo } else scan.entries
                         if (audioOnly && entries.isEmpty()) {
                             AlertDialog.Builder(activity).setTitle(title)
@@ -954,7 +972,7 @@ class PianoRollEditor(
         // The same model is edited in both panels. It is also safe to save while
         // game capture is active: capture only reads the score and its settings.
         return try {
-            gameBgmStore.save(bgm, model.notes(), editorBpm, gameCountInBeats, missingMediaKeys)
+            gameBgmStore.save(bgm, model.notes(), editorBpm, gameCountInBeats, missingTrainingKeys)
                 .forEach { notifyMediaSaved(it) }
             true
         } catch (e: Exception) {
@@ -1389,10 +1407,10 @@ class PianoRollEditor(
             mediaRunTask<List<StaffGameBgmFile>>(R.string.staff_audio_scanning, { _, _ ->
                 StaffGameBgmLibrary.scanStaffAudio(activity.applicationContext)
             }) { entries ->
-                // A partial scan cannot prove that a saved video or Movies file was deleted.
-                missingMediaKeys.removeAll(entries.map { it.key }.toSet())
+                cleanupMissingEditorMedia(entries)
                 val note = activity.getString(R.string.staff_audio_folders) + "\n" +
-                    activity.getString(R.string.editor_media_save_note)
+                    activity.getString(R.string.editor_media_save_note) + "\n" +
+                    activity.getString(R.string.staff_editor_cleanup_note)
                 if (entries.isEmpty()) {
                     AlertDialog.Builder(activity).setTitle(R.string.editor_media_load)
                         .setMessage(activity.getString(R.string.staff_audio_empty) + "\n\n" + note)
@@ -1857,7 +1875,7 @@ class PianoRollEditor(
         }
     }
 
-    private fun toggleGamePlay() {
+    private fun toggleGamePlay(recordInput: Boolean) {
         if (gameRunning) { stopGamePlay(); return }
         if (closed || !gameMode || gameCapture != null || recorder != null || countInActive ||
             gameRouteWarningDialog != null) return
@@ -1869,19 +1887,19 @@ class PianoRollEditor(
         // cancels the output warning or microphone permission request.
         if (!saveCurrentGameBgm()) return
         if (RecordingOutputRoute.hasWirelessMediaOutput(activity)) {
-            showGameRouteWarning(R.string.editor_record_wireless_title,
+            showGameRouteWarning(recordInput, R.string.editor_record_wireless_title,
                 R.string.staff_game_wireless_message, R.string.staff_game_wireless_start)
         } else if ((gameBgm?.audioFile != null || gameBgm?.file?.hasAudio == true) && !StaffGameBgmLibrary.hasExternalOutput(activity)) {
-            showGameRouteWarning(R.string.staff_bgm_route_title,
+            showGameRouteWarning(recordInput, R.string.staff_bgm_route_title,
                 R.string.staff_bgm_route_message, R.string.staff_bgm_continue)
-        } else startGamePlay()
+        } else startGamePlay(recordInput)
     }
 
-    private fun showGameRouteWarning(title: Int, message: Int, positive: Int) {
+    private fun showGameRouteWarning(recordInput: Boolean, title: Int, message: Int, positive: Int) {
         val warning = AlertDialog.Builder(activity).setTitle(title).setMessage(message)
             .setNegativeButton(android.R.string.cancel, null)
             .setPositiveButton(positive) { _, _ ->
-                if (!closed && gameMode) startGamePlay()
+                if (!closed && gameMode) startGamePlay(recordInput)
             }.create()
         gameRouteWarningDialog = warning
         warning.setOnDismissListener {
@@ -1890,7 +1908,7 @@ class PianoRollEditor(
         warning.show()
     }
 
-    private fun startGamePlay() {
+    private fun startGamePlay(recordInput: Boolean) {
         if (gameRunning) { stopGamePlay(); return }
         if (closed || !gameMode || gameCapture != null || recorder != null || countInActive ||
             gameRangeDialog != null) return
@@ -1901,7 +1919,7 @@ class PianoRollEditor(
             gameRangeMonitor?.stop()
             gameRangeResume = {
                 gameRangeResume = null
-                if (!closed && token == gameStartToken) startGamePlay()
+                if (!closed && token == gameStartToken) startGamePlay(recordInput)
             }
             return
         }
@@ -1929,7 +1947,15 @@ class PianoRollEditor(
                 R.string.staff_bga_audio_fallback, Toast.LENGTH_LONG).show()
             val preparedVideo = gameBgaView.takeVideo(if (surface != null) playbackBgm?.file else null)
             lateinit var capture: StaffGamePitchCapture
-            capture = StaffGamePitchCapture(activity.applicationContext, editorBpm, timing,
+            val app = activity.applicationContext
+            capture = StaffGamePitchCapture(app, editorBpm, timing,
+                recording = if (!recordInput) null else TrainingRecording(app) { name ->
+                    handler.post {
+                        val message = if (name == null) app.getString(R.string.range_record_error)
+                            else "✓ Download/UtaMaru/$name.wav"
+                        Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+                    }
+                },
                 scoreTargets = scoreTargets,
                 onPitch = { from, to, hz ->
                     handler.post {
@@ -1973,6 +1999,7 @@ class PianoRollEditor(
                         Toast.makeText(activity, R.string.staff_bga_audio_fallback, Toast.LENGTH_LONG).show()
                     }
                 } })
+            gameRecording = recordInput
             gameCapture = capture
             gameRunning = true
             setGamePlaybackUi()
@@ -3214,8 +3241,9 @@ class PianoRollEditor(
             visibility = View.GONE
         }
         val root = editingControls
-        gamePlayButton = button("▶Play") { toggleGamePlay() }
-        gamePlayRow = row(gamePlayButton, height = 48).apply { visibility = View.GONE }
+        gamePlayButton = button("▶Play") { toggleGamePlay(false) }
+        gameRecButton = button("● REC＋Play") { toggleGamePlay(true) }
+        gamePlayRow = row(gamePlayButton, gameRecButton, height = 48).apply { visibility = View.GONE }
         append(controlsRoot, gamePlayRow, 6)
         mediaHelpLabel = label(activity.getString(R.string.editor_media_help), 12f, muted).apply {
             visibility = View.GONE
@@ -3887,7 +3915,7 @@ class PianoRollEditor(
                 ScoreParser.parse(text) // Same validator as playback.
                 // Only explicit Apply commits the per-media session. The microphone
                 // recording is a temporary cache clip, not a reloadable library file.
-                editorMedia?.takeUnless { it.file.volume == "recording" || it.file.key in missingMediaKeys }?.let { clip ->
+                editorMedia?.takeUnless { it.file.volume == "recording" || it.file.key == missingEditorKey }?.let { clip ->
                     mediaScoreStore.save(clip.file.key, text, editorBpm, mediaOffsetMs, mediaPositionLocked)
                     notifyMediaSaved(clip.file)
                 }
