@@ -1,4 +1,4 @@
-# 唄まる -UtaMaru- v1.1.0 2026.12/19
+# 唄まる -UtaMaru- v1.1.1 2026.12/20
 
 ### Supported Languages 🇯🇵 🇹🇼 🇭🇰 🇬🇧 🇺🇲 🇦🇺
 The app itself supports Japanese, Traditional Chinese, and English.<br>
@@ -30,9 +30,9 @@ Wi-FiマイクとしてPCに接続する場合を除き、ネットアクセス�
 
 ## ダウンロード Download
 
-📲[UtaMaru_v1.1.0.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/UtaMaru_v1.1.0.apk)<br>
-💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/WindowsReceiver_Win64.zip)<br>
-📋️[画像付き取扱説明書(html)](https://github.com/dnecob/UtaMaru/releases/download/v1.1.0/UtaMaru_Guide_JP.html)
+📲[UtaMaru_v1.1.1.apk](https://github.com/dnecob/UtaMaru/releases/download/v1.1.1/UtaMaru_v1.1.1.apk)<br>
+💻️[WindowsReceiver_Win64.zip](https://github.com/dnecob/UtaMaru/releases/download/v1.1.1/WindowsReceiver_Win64.zip)<br>
+📋️[画像付き取扱説明書(html)](https://github.com/dnecob/UtaMaru/releases/download/v1.1.1/UtaMaru_Guide_JP.html)
 
 .apkがAndroidアプリのインストーラー<br>
 WindowsReceiverはスマホをマイクとしてWindows PCに接続する場合にのみ必要なWindows用のツールです。<br>
