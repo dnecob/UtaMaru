@@ -52,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var bpmStatus: TextView
     private var scoreEditor: PianoRollEditor? = null
     private var scoreLandscape = false
+    private var resizeParts: (() -> Unit)? = null
     // Retained while this activity lives, even after the editor dialog closes.
     private var editorHistory: PianoRollEditor.HistoryCarry? = null
     private var pendingEditorMicPermission: (() -> Unit)? = null
@@ -76,6 +77,8 @@ class MainActivity : Activity() {
     private var midiLoop: MidiLoop? = null
     private var legacyMidiLoopBars: Pair<Int, Int>? = null
     private var midiBoostedParts: Set<Int> = emptySet()
+    private var midiDrumDb = 0
+    private var midiCeilingKey = 83
     private var midiPartBoostDb = MidiScore.DEFAULT_BOOST_DB
     private var midiFileName = ""
     private var pendingMidiTarget = OutputTarget.ANDROID
@@ -162,7 +165,16 @@ class MainActivity : Activity() {
     private val muted get() = colors.muted
     private val blue get() = colors.accent
 
+    private val backups by lazy {
+        SettingsBackup(this, { active || stoppingAudio }) {
+            mapOf("voice_engine" to VoiceEngine.entries[voiceEngineSpinner.selectedItemPosition].name,
+                SAVED_PC_HOST to pcHostInput.text.toString(), SAVED_PC_USB to pcUsbCheck.isChecked,
+                "gate_enabled" to noiseGateCheck.isChecked, "original_monitor" to originalMonitorCheck.isChecked)
+        }
+    }
+
     override fun attachBaseContext(newBase: Context) {
+        SettingsBackup.recover(newBase)
         super.attachBaseContext(UiLanguage.wrap(newBase))
     }
 
@@ -394,6 +406,15 @@ class MainActivity : Activity() {
         scoreEditorButton = LocalizedButton(this).apply {
             text = "♫ 五線譜で楽譜を編集"
             isAllCaps = false
+            val dark = UiTheme.isDark(this@MainActivity)
+            val states = arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf())
+            backgroundTintList = ColorStateList(states, intArrayOf(
+                Color.parseColor(if (dark) "#4E405F" else "#C5B7DA"),
+                Color.parseColor(if (dark) "#8052C4" else "#7043B5")
+            ))
+            setTextColor(ColorStateList(states, intArrayOf(
+                Color.parseColor(if (dark) "#C8BDD8" else "#46375D"), Color.WHITE
+            )))
             setOnClickListener { openGraphicalEditor() }
         }
         add(root, scoreEditorButton, 7)
@@ -421,6 +442,27 @@ class MainActivity : Activity() {
                 setOnClickListener { recallPreset(index) }
                 presetRow.addView(this, LinearLayout.LayoutParams(0, dp(53), 1f))
             }
+        }
+        val presetDark = UiTheme.isDark(this)
+        val presetStates = arrayOf(
+            intArrayOf(android.R.attr.state_selected, -android.R.attr.state_enabled),
+            intArrayOf(android.R.attr.state_selected),
+            intArrayOf(-android.R.attr.state_enabled),
+            intArrayOf()
+        )
+        val presetBackground = ColorStateList(presetStates, intArrayOf(
+            Color.parseColor("#B88954"), Color.parseColor("#FF9800"),
+            Color.parseColor(if (presetDark) "#34363B" else "#EEEEEE"),
+            Color.parseColor(if (presetDark) "#5A595B" else "#D6D7D7")
+        ))
+        val presetText = ColorStateList(presetStates, intArrayOf(
+            Color.parseColor("#241506"), Color.parseColor("#241506"),
+            Color.parseColor(if (presetDark) "#AEB0B4" else "#656565"),
+            if (presetDark) Color.WHITE else Color.parseColor("#212121")
+        ))
+        presetButtons.forEach { button ->
+            button.backgroundTintList = presetBackground
+            button.setTextColor(presetText)
         }
         add(root, presetRow, 5)
         savePresetButton = LocalizedButton(this).apply {
@@ -470,7 +512,8 @@ class MainActivity : Activity() {
         noiseGateCheck = LocalizedCheckBox(this).apply {
             text = "音声がないときのノイズ抑制（推奨）"
             textSize = 14f
-            isChecked = true
+            isChecked = settings.getBoolean("gate_enabled", true)
+            setOnCheckedChangeListener { _, enabled -> settings.edit().putBoolean("gate_enabled", enabled).apply() }
         }
         add(root, noiseGateCheck, 8)
         noiseGateThresholdLabel = label("", 14f, true)
@@ -519,7 +562,8 @@ class MainActivity : Activity() {
         originalMonitorCheck = LocalizedCheckBox(this).apply {
             text = "原音モニター（変換を聴き比べる診断用）"
             textSize = 14f
-            isChecked = false
+            isChecked = settings.getBoolean("original_monitor", false)
+            setOnCheckedChangeListener { _, enabled -> settings.edit().putBoolean("original_monitor", enabled).apply() }
         }
         voiceEngineSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?,
@@ -826,6 +870,17 @@ class MainActivity : Activity() {
             UiTheme.save(this@MainActivity, next)
             recreate()
         }
+        add(root, label(backups.title, 17f, true), 24)
+        add(root, label(backups.note, 12f, color = muted), 5)
+        val backupRow = LinearLayout(this)
+        for (export in listOf(true, false)) {
+            backupRow.addView(Button(this).apply {
+                text = if (export) backups.save else backups.load
+                isAllCaps = false
+                setOnClickListener { backups.pick(export) }
+            }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        add(root, backupRow, 5)
         add(root, label("唄まる -UtaMaru- v${displayVersion()} Android12+ ©赫ねこ", 12f, color = muted).apply {
             gravity = Gravity.CENTER_HORIZONTAL
             maxLines = 1
@@ -1073,11 +1128,12 @@ class MainActivity : Activity() {
         for (i in 0..2) {
             val stored = presetStore.load(i)
             val caption = stored?.name ?: "未保存"
-            presetButtons[i].text = "${i + 1}  ${if (i == currentPresetSlot) "●" else ""}\n${caption}"
+            presetButtons[i].text = "${i + 1}\n$caption"
+            presetButtons[i].isSelected = i == currentPresetSlot
         }
         val slot = currentPresetSlot
-        presetStatus.text = if (slot == null) "未選択の楽譜（保存先は下のボタンで指定）"
-            else "呼出中：${slot + 1}番 ${presetStore.load(slot)?.name ?: ""}　※変更は保存ボタンで確定"
+        presetStatus.visibility = if (slot == null) View.VISIBLE else View.GONE
+        if (slot == null) presetStatus.text = "未選択の楽譜（保存先は下のボタンで指定）"
     }
 
     private fun restoreLastPreset() {
@@ -1631,6 +1687,7 @@ class MainActivity : Activity() {
     @Deprecated("Using platform Activity result for compatibility with current Activity")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (backups.result(requestCode, resultCode, data?.data)) return
         if (requestCode != REQUEST_MIDI_OPEN || resultCode != Activity.RESULT_OK) return
         val uri = data?.data ?: return
         try {
@@ -1680,6 +1737,7 @@ class MainActivity : Activity() {
                                 preferredBoostDb: Int = saved?.boostDb ?: MidiScore.DEFAULT_BOOST_DB) {
         if (active) return
         var chosenSource = source?.restoreOctaves(saved) ?: return
+        var ceilingKey = saved?.ceilingKey ?: 83
         stopMidiPartPreview()
         val states = IntArray(chosenSource.parts.size) {
             val id = chosenSource.parts[it].id
@@ -1706,8 +1764,9 @@ class MainActivity : Activity() {
         }
         val boostColor = if (UiTheme.isDark(this)) Color.rgb(255, 100, 100) else Color.rgb(210, 40, 40)
         for ((index, part) in chosenSource.parts.withIndex()) {
-            val partCaption = getString(R.string.midi_part_caption, part.channel + 1, part.name, part.count,
-                part.velocityMean, part.velocityMedian, part.maxChord)
+            val partCaption = getString(R.string.part_range_caption, part.channel + 1, part.name, part.count,
+                part.maxChord, part.velocityMean, MidiScore.keyLabel(part.originalRange.first),
+                MidiScore.keyLabel(part.originalRange.last))
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -1769,7 +1828,27 @@ class MainActivity : Activity() {
                     else -> muted
                 })
                 val oct = chosenSource.partOctaves[part.id] ?: 0
-                caption.text = octaveCaption(partCaption, oct)
+                // Sort only the displayed offsets. Playback uses the original band order.
+                val bandPrefix = chosenSource.bandMoves[part.id]
+                    ?.filter { it != 0 }
+                    ?.sortedByDescending { kotlin.math.abs(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.joinToString("/", postfix = " Oct.")
+                val display = if (bandPrefix == null) octaveCaption(partCaption, oct)
+                    else "$bandPrefix  $partCaption"
+                caption.text = if (part.bands.size < 2) display else {
+                    val range = MidiScore.keyLabel(part.originalRange.last) + "/" +
+                        MidiScore.keyLabel(part.originalRange.first)
+                    val at = display.lastIndexOf(range)
+                    android.text.SpannableString(display).apply {
+                        val purple = if (UiTheme.isDark(this@MainActivity)) Color.rgb(213, 161, 255)
+                            else Color.rgb(117, 40, 171)
+                        if (bandPrefix != null) setSpan(android.text.style.ForegroundColorSpan(purple),
+                            0, bandPrefix.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (at >= 0) setSpan(android.text.style.ForegroundColorSpan(purple),
+                            at, at + range.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
                 check.contentDescription = caption.text.toString() + when (state) {
                     2 -> " / Boost +${boostDb}dB"
                     1 -> " / ON"
@@ -1791,7 +1870,7 @@ class MainActivity : Activity() {
             caption.setOnClickListener { cycleCheck() }
             if (part.channel != 9) caption.onOctaveHold {
                 val choices = chosenSource.octaveChoices(part.id)
-                val current = chosenSource.partOctaves[part.id] ?: 0
+                val current = if (part.id in chosenSource.bandMoves) Int.MIN_VALUE else chosenSource.partOctaves[part.id] ?: 0
                 AlertDialog.Builder(this).setTitle("Ch${part.channel + 1}  ${part.name}")
                     .setSingleChoiceItems(choices.map { octaveLabel(it) }.toTypedArray(),
                         choices.indexOf(current)) { dialog, which ->
@@ -1868,22 +1947,110 @@ class MainActivity : Activity() {
                 states[index] != 0 && part.channel != 9
             }.mapTo(linkedSetOf()) { it.id }
             if (ids.isEmpty()) return@setOnClickListener
-            val choices = chosenSource.octaveChoices(ids)
-            val common = ids.map { chosenSource.partOctaves[it] ?: 0 }.distinct().singleOrNull()
-            AlertDialog.Builder(this).setTitle(R.string.midi_octave_all)
-                .setSingleChoiceItems(choices.map { octaveLabel(it) }.toTypedArray(),
-                    common?.let { choices.indexOf(it) } ?: -1) { dialog, index ->
-                    val value = choices[index]
-                    if (value != common) {
-                        stopMidiPartPreview()
-                        previewButtons.forEach { it.text = "▶"; it.isSelected = false }
-                        chosenSource = chosenSource.setOctaveFor(ids, value)
-                        refreshChecks.forEach { it() }
+            val choices = chosenSource.bulkChoices(ids)
+            val common = if (ids.any { it in chosenSource.bandMoves }) null else ids.map { chosenSource.partOctaves[it] ?: 0 }.distinct().singleOrNull()
+            fun applyOctaves(next: MidiScore) {
+                if (next === chosenSource) return
+                stopMidiPartPreview()
+                previewButtons.forEach { it.text = "▶"; it.isSelected = false }
+                chosenSource = next
+                refreshChecks.forEach { it() }
+            }
+            val split = CheckBox(this).apply {
+                textSize = 14f
+                val option = getString(R.string.part_band_option)
+                val start = option.indexOf('\n').let { if (it >= 0) it + 1 else option.indexOf('（') }
+                text = if (start < 0) option else {
+                    val note = label("", 12f, color = muted)
+                    android.text.SpannableString(option).apply {
+                        val flags = android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                        setSpan(android.text.style.AbsoluteSizeSpan(note.textSize.toInt()), start, length, flags)
+                        setSpan(android.text.style.TypefaceSpan(note.typeface ?: Typeface.DEFAULT), start, length, flags)
+                        setSpan(android.text.style.ForegroundColorSpan(note.currentTextColor), start, length, flags)
                     }
+                }
+                isChecked = chosenSource.splitEnabled
+            }
+            var low = chosenSource.minimumCeiling(ids, split.isChecked)
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(8), dp(18), dp(4))
+            }
+            val dialog = AlertDialog.Builder(this).setTitle(R.string.midi_octave_all)
+                .setView(ScrollView(this).apply { addView(panel) })
+                .setNegativeButton(android.R.string.cancel, null).create()
+            panel.addView(label(getString(R.string.part_limit_title), 14f, true))
+            val pitchRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val down = Button(this).apply { text = "−" }
+            val up = Button(this).apply { text = "+" }
+            val pitchText = label("", 20f, true, blue).apply { gravity = Gravity.CENTER }
+            pitchRow.addView(down, LinearLayout.LayoutParams(dp(60), dp(48)))
+            pitchRow.addView(pitchText, LinearLayout.LayoutParams(0, -2, 1f))
+            pitchRow.addView(up, LinearLayout.LayoutParams(dp(60), dp(48)))
+            panel.addView(pitchRow)
+            val slider = SeekBar(this).apply {
+                max = 127 - low
+                progress = ceilingKey.coerceAtLeast(low) - low
+                isEnabled = max > 0
+            }
+            fun refreshPitch() {
+                val key = low + slider.progress
+                pitchText.text = MidiScore.keyLabel(key)
+                slider.contentDescription = getString(R.string.part_limit_title) + " " + pitchText.text
+                down.isEnabled = key > low
+                up.isEnabled = key < 127
+            }
+            slider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) = refreshPitch()
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+            down.setOnClickListener { slider.incrementProgressBy(-1) }
+            up.setOnClickListener { slider.incrementProgressBy(1) }
+            refreshPitch()
+            panel.addView(slider, LinearLayout.LayoutParams(-1, dp(40)))
+            panel.addView(split)
+            split.setOnCheckedChangeListener { _, enabled ->
+                val key = low + slider.progress
+                low = chosenSource.minimumCeiling(ids, enabled)
+                slider.max = 127 - low
+                slider.progress = key.coerceAtLeast(low) - low
+                slider.isEnabled = slider.max > 0
+                refreshPitch()
+            }
+            panel.addView(Button(this).apply {
+                setText(R.string.part_limit_action)
+                setOnClickListener {
+                    val limit = low + slider.progress
+                    val next = chosenSource.lowerToCeiling(ids, limit, split.isChecked)
+                    ceilingKey = limit
+                    val count = ids.count { next.partOctaves[it] != chosenSource.partOctaves[it] ||
+                        next.bandMoves[it] != chosenSource.bandMoves[it] }
+                    applyOctaves(next)
                     dialog.dismiss()
-                }.setNegativeButton(android.R.string.cancel, null).show()
+                    Toast.makeText(this@MainActivity, getString(R.string.part_limit_result,
+                        MidiScore.keyLabel(limit), count), Toast.LENGTH_SHORT).show()
+                }
+            })
+            panel.addView(label(getString(R.string.part_octave_uniform), 14f, true).apply {
+                setPadding(0, dp(12), 0, dp(4))
+            })
+            for (value in choices) {
+                panel.addView(android.widget.RadioButton(this).apply {
+                    text = octaveLabel(value)
+                    isChecked = value == common
+                    setOnClickListener {
+                        applyOctaves(chosenSource.setOctaveFor(ids, value))
+                        dialog.dismiss()
+                    }
+                }, LinearLayout.LayoutParams(-1, dp(48)))
+            }
+            dialog.show()
         }
-        val maxListHeight = minOf(dp(444),
+        fun maxListHeight() = minOf(dp(444),
             ((resources.displayMetrics.heightPixels * 0.672f).toInt() - dp(160)).coerceAtLeast(dp(96)),
             dp(10 + chosenSource.parts.size * 72))
         val boostValue = label("+$boostDb dB", 14f, true, boostColor).apply {
@@ -1919,9 +2086,9 @@ class MainActivity : Activity() {
                 })
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        val content = LinearLayout(this).apply {
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(label(getString(R.string.midi_part_polyphony_notice), 12f, color = muted).apply {
+            addView(label(getString(R.string.part_range_notice), 12f, color = muted).apply {
                 setPadding(dp(14), dp(6), dp(14), 0)
             }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -1934,16 +2101,41 @@ class MainActivity : Activity() {
             addView(previewVelocityCheck, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(bulkOctave, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-            addView(scroll, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, maxListHeight))
         }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        }
+        // On short displays the controls and rows must share the available height.
+        // Reuse the same controls so selections and any active preview survive rotation.
+        val arrange: () -> Unit = {
+            val compact = scoreLandscape || resources.configuration.screenHeightDp < 600
+            val parent = if (compact) list else content
+            val oldParent = header.parent as? LinearLayout
+            val oldOffset = scroll.scrollY - if (oldParent === list) header.height else 0
+            if (oldParent !== parent) {
+                oldParent?.removeView(header)
+                parent.addView(header, 0, LinearLayout.LayoutParams(-1, -2))
+            }
+            scroll.layoutParams = LinearLayout.LayoutParams(-1, if (compact) -2 else maxListHeight(), 1f)
+            if (oldParent != null && oldParent !== parent) {
+                scroll.post {
+                    if (header.parent === parent) {
+                        val offset = if (compact) header.height else 0
+                        scroll.scrollTo(0, if (oldOffset > 0) oldOffset + offset else 0)
+                    }
+                }
+            }
+        }
+        arrange()
         fun snapshotParts(): MidiFileSettings {
             val chosen = chosenSource.parts.filterIndexed { index, _ -> states[index] != 0 }
                 .mapTo(linkedSetOf()) { it.id }
             val boosted = chosenSource.parts.filterIndexed { index, _ -> states[index] == 2 }
                 .mapTo(linkedSetOf()) { it.id }
             return MidiFileSettings.forPartSelection(saved, chosenSource, filename, chosen,
-                boosted, 0, boostDb).copy(partOctaves = chosenSource.partOctaves)
+                boosted, 0, boostDb).copy(partOctaves = chosenSource.partOctaves,
+                bandMoves = chosenSource.bandMoves, splitEnabled = chosenSource.splitEnabled, ceilingKey = ceilingKey)
         }
         var partSavedOnExit = false
         fun savePartsOnExit(): MidiFileSettings {
@@ -1956,17 +2148,60 @@ class MainActivity : Activity() {
             }
             return snapshot
         }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+        }
+        fun partAction(caption: String, weight: Float) =
+            Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+                text = caption
+                isAllCaps = false
+                setTextColor(android.content.res.ColorStateList(
+                    arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()),
+                    intArrayOf(muted, blue)))
+                gravity = Gravity.CENTER
+                minWidth = 0
+                minimumWidth = 0
+                minHeight = dp(48)
+                setPadding(dp(2), dp(3), dp(2), dp(3))
+                setSingleLine(false)
+                maxLines = 3
+                setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                actions.addView(this, LinearLayout.LayoutParams(0, -2, weight))
+            }
+        val cancelParts = partAction(UiLanguage.text(this, "キャンセル"), 1f)
+        val resetAll = partAction(when (resources.configuration.locales[0].language) {
+            "ja" -> "Oct.全リセット"
+            "zh" -> "重設所有\n八度調整"
+            else -> "Reset all\noctave shifts"
+        }, 1.46f)
+        val details = partAction(getString(R.string.midi_octave_loop_next), 1f)
+        nextButton = details
+        content.addView(actions, LinearLayout.LayoutParams(-1, -2))
         val partDialog = AlertDialog.Builder(this)
             .setTitle(UiLanguage.text(this, "MIDI再生パートを選択"))
             .setView(content)
             .setOnCancelListener { savePartsOnExit() }
             .setOnDismissListener {
+                if (resizeParts === arrange) resizeParts = null
                 if (!partSavedOnExit) savePartsOnExit()
                 stopMidiPartPreview()
             }
-            .setNegativeButton(UiLanguage.text(this, "キャンセル")) { _, _ -> savePartsOnExit() }
-            .setPositiveButton(R.string.midi_octave_loop_next) { _, _ ->
+            .create()
+        cancelParts.setOnClickListener { partDialog.cancel() }
+        resetAll.setOnClickListener {
+            val original = chosenSource.withPartOctaves(emptyMap(), emptyMap(), chosenSource.splitEnabled)
+            if (original !== chosenSource) {
+                stopMidiPartPreview()
+                previewButtons.forEach { it.text = "▶"; it.isSelected = false }
+                chosenSource = original
+                refreshChecks.forEach { it() }
+            }
+        }
+        details.setOnClickListener {
                 val snapshot = savePartsOnExit()
+                partDialog.dismiss()
                 val chosen = snapshot.parts
                 val boosted = snapshot.boosted
                 try {
@@ -1974,7 +2209,7 @@ class MainActivity : Activity() {
                     // Validate selected parts at original pitch before opening octave settings.
                     chosenSource.prepare(chosen, restMode, boostedParts = boosted, boostDb = boostDb)
                     showMidiSettings(target, chosenSource, uri, filename, chosen,
-                        boosted, snapshot.boostDb, snapshot.loop)
+                        boosted, snapshot.boostDb, snapshot.loop, snapshot.ceilingKey, snapshot.drumDb)
                 } catch (e: Exception) {
                     AlertDialog.Builder(this).setTitle(UiLanguage.text(this, "MIDIパートの確認"))
                         .setMessage(UiLanguage.text(this, e.message ?: "パートを選択できませんでした"))
@@ -1988,16 +2223,18 @@ class MainActivity : Activity() {
                         }
                         .show()
                 }
-            }
-            .show()
-        nextButton = partDialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        }
+        partDialog.show()
+        resizeParts = arrange
         nextButton?.isEnabled = hasPitchedSelection()
     }
 
     /** One settings screen for both newly selected and previously saved MIDI files. */
     private fun showMidiSettings(target: OutputTarget, source: MidiScore, uri: Uri?,
                                  filename: String, chosen: Set<Int>,
-                                 boosted: Set<Int>, boostDb: Int, initialLoop: MidiLoop?) {
+                                 boosted: Set<Int>, boostDb: Int, initialLoop: MidiLoop?, ceilingKey: Int = midiCeilingKey,
+                                 initialDrumDb: Int = midiDrumDb) {
+        var drumDb = initialDrumDb.coerceIn(-30, 0)
         val controls = MidiLoopControls(source, chosen, initialLoop)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -2005,6 +2242,30 @@ class MainActivity : Activity() {
             addView(label("${filename.ifBlank { getString(R.string.midi_saved_file) }}\n" +
                 "${chosen.size}パート選択済み", 15f))
             addMidiVelocityVolumeSetting(this) { controls.onVelocityChanged() }
+            if (source.parts.any { it.channel == 9 && it.id in chosen }) {
+                val title = when (resources.configuration.locales[0].language) {
+                    "ja" -> "Ch10（打楽器）の音量補正"
+                    "zh" -> "Ch10（打擊樂器）音量調整"
+                    else -> "Ch10 percussion volume adjustment"
+                }
+                val level = label("${title}：$drumDb dB", 14f, true)
+                add(this, level, 8)
+                add(this, SeekBar(this@MainActivity).apply {
+                    max = 30
+                    progress = 30 + drumDb
+                    contentDescription = title
+                    stateDescription = "$drumDb dB"
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                            drumDb = value - 30
+                            level.text = "${title}：$drumDb dB"
+                            bar?.stateDescription = "$drumDb dB"
+                        }
+                        override fun onStartTrackingTouch(bar: SeekBar?) {}
+                        override fun onStopTrackingTouch(bar: SeekBar?) {}
+                    })
+                }, 1)
+            }
             addMidiChordPresenceSetting(this)
             addView(controls.view)
         }
@@ -2016,7 +2277,8 @@ class MainActivity : Activity() {
         var settingsSavedOnExit = false
         fun saveSettingsOnExit(compiled: MidiPlaybackPlan? = null): MidiFileSettings {
             val snapshot = MidiFileSettings(filename, chosen, boosted.intersect(chosen),
-                0, controls.selection(), boostDb = boostDb, partOctaves = source.partOctaves)
+                0, controls.selection(), boostDb = boostDb, partOctaves = source.partOctaves,
+                bandMoves = source.bandMoves, splitEnabled = source.splitEnabled, ceilingKey = ceilingKey, drumDb = drumDb)
             if (!settingsSavedOnExit) {
                 saveMidiSelection(source, uri, snapshot, compiled)
                 settingsSavedOnExit = true
@@ -2080,6 +2342,8 @@ class MainActivity : Activity() {
         midiPlanRestMode = if (compiled != null) restMode else null
         midiChosenParts = settings.parts.toSet()
         midiBoostedParts = settings.boosted.intersect(settings.parts)
+        midiDrumDb = settings.drumDb
+        midiCeilingKey = settings.ceilingKey
         midiPartBoostDb = settings.boostDb
     }
 
@@ -2118,6 +2382,8 @@ class MainActivity : Activity() {
         midiFileName = ""
         midiChosenParts = emptySet()
         midiBoostedParts = emptySet()
+        midiDrumDb = 0
+        midiCeilingKey = 83
         midiPartBoostDb = MidiScore.DEFAULT_BOOST_DB
     }
 
@@ -2130,6 +2396,8 @@ class MainActivity : Activity() {
         midiFileName = settings.filename
         midiChosenParts = settings.parts
         midiBoostedParts = settings.boosted
+        midiDrumDb = settings.drumDb
+        midiCeilingKey = settings.ceilingKey
         midiPartBoostDb = settings.boostDb
         // Rebuild the precompiled note plan only when a MIDI button is pressed.
     }
@@ -2329,7 +2597,8 @@ class MainActivity : Activity() {
                         // Return to part selection with that original (not auto-transposed) snapshot.
                         val selection = MidiFileSettings(midiFileName, midiChosenParts,
                             midiBoostedParts, 0, midiLoop, legacyMidiLoopBars,
-                            boostDb = midiPartBoostDb, partOctaves = source.partOctaves)
+                            boostDb = midiPartBoostDb, partOctaves = source.partOctaves,
+                bandMoves = source.bandMoves, splitEnabled = source.splitEnabled, ceilingKey = midiCeilingKey, drumDb = midiDrumDb)
                         val uri = midiUri
                         val returnToParts = {
                             chooseMidiParts(target, source, uri, selection.filename, selection)
@@ -2402,7 +2671,7 @@ class MainActivity : Activity() {
                 nearUnityEnabled = false, // Natural-voice priority is intentionally disabled.
                 originalMonitor = if (selectedMidi != null) false else originalMonitorCheck.isChecked,
                 directMic = directMic,
-                midiPlan = selectedMidi,
+                midiPlan = selectedMidi?.withDrumLevel(midiDrumDb),
                 cpuAffinityMode = if (cpuAffinityCheck.isChecked)
                     DspCpuAffinity.Mode.BIG else DspCpuAffinity.Mode.AUTO,
                 midiVelocityVolumeEnabled = selectedMidi != null &&
@@ -2549,10 +2818,9 @@ class MainActivity : Activity() {
         if (editor != null && editor.isShowing()) {
             // Keep the existing dialog, draft, undo stack and playback clock.
             editor.setLandscape(scoreLandscape)
-        } else {
-            // Preserve the previous Activity recreation behavior outside the editor.
-            recreate()
         }
+        // Keep the existing view hierarchy and dialogs. Android remeasures them in place.
+        resizeParts?.invoke()
     }
 
     override fun onPause() {

@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="part_range_caption">Ch%1$d  %2$s（%3$d 音・%4$d 和弦・Vel.%5$.0f %7$s/%6$s）</string>
+  <string name="part_range_notice">同時發音數越多，音高和字詞越難辨識。\n聲部資訊依序為音符數、最大同時發音數、平均力度、最高音/最低音。</string>
+  <string name="part_limit_action">自動調整</string>
+  <string name="part_limit_title">最高音（僅降低超過上限的聲部）</string>
+  <string name="part_limit_result">上限 %1$s　已調整 %2$d 個聲部</string>
+  <string name="part_octave_uniform">統一指定八度</string>
+  <string name="part_band_option">依至少 12 個未使用的半音分區調整（紫色音域）</string>
+  <string name="part_band_badge">分區</string>
+</resources>

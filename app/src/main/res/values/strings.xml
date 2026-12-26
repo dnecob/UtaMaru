@@ -145,7 +145,7 @@
     <string name="midi_part_caption">Ch%1$d  %2$s  （%3$d音・%6$d和音・平均%4$.1f / 中央%5$.1f）</string>
     <string name="midi_part_preview_velocity">試聴時の音量にベロシティを反映</string>
     <string name="midi_part_preview_desc">%1$s を試聴・停止</string>
-    <string name="midi_percussion_notice">Ch10（打楽器）は伴奏として再生します。音程変換するパートを1つ以上選択してください。</string>
+    <string name="midi_percussion_notice">Ch10（打楽器）は伴奏としてそのまま出力されます。音程変換するパートを1つ以上選択してください。</string>
     <string name="midi_pitched_required">音程変換するパートを1つ以上選択してください</string>
     <string name="midi_percussion_memory_error">打楽器のPCM生成に必要なメモリが不足しているか、曲が長すぎます。再生範囲を短くするかCh10を外してください。</string>
     <string name="midi_percussion_decode_error">端末のMIDI音源から打楽器のPCMを取得できませんでした。Ch10を外して再生してください。</string>

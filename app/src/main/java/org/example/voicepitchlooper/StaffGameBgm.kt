@@ -37,24 +37,44 @@ internal data class StaffGameBgm(val file: StaffGameBgmFile, val offsetMs: Long 
 internal fun staffGameBgmOffset(offset: Long, duration: Long, scoreDuration: Long): Long =
     offset.coerceIn(1L - duration.coerceAtLeast(1L), (scoreDuration - 1L).coerceAtLeast(0L))
 
+// Keep per-output positions in the media record so cleanup remains atomic.
+internal fun trainingPosition(record: JSONObject, output: String): Long {
+    val fallback = record.optLong("originalOffsetMs", record.optLong("offsetMs", 0L))
+    return record.optJSONObject("outputOffsets")?.optLong(output, fallback) ?: fallback
+}
+
+internal fun JSONObject.putTrainingPosition(old: JSONObject?, output: String, offset: Long) {
+    val positions = old?.optJSONObject("outputOffsets") ?: JSONObject()
+    val original = old?.optLong("originalOffsetMs", old.optLong("offsetMs", 0L)) ?: 0L
+    put("originalOffsetMs", original)
+    put("outputOffsets", positions.put(output, offset))
+    put("offsetMs", offset)
+}
+
 internal class StaffGameBgmStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("utamaru_staff_game_bgm_scores_v1", Context.MODE_PRIVATE)
     fun has(file: StaffGameBgmFile) = prefs.contains(file.key)
     // A secondary track shares the main audio record, but never imports its score.
-    fun position(file: StaffGameBgmFile): Long {
+    fun position(file: StaffGameBgmFile, output: String): Long {
         val raw = prefs.getString(file.key, null) ?: return 0L
-        return JSONObject(raw).optLong("offsetMs", 0L)
+        return trainingPosition(JSONObject(raw), output)
     }
+    fun trainingKey(file: StaffGameBgmFile): Int =
+        prefs.getString(file.key, null)?.let { JSONObject(it).optInt("trainingKey",0).coerceIn(-12,12) } ?: 0
     fun save(bgm: StaffGameBgm, notes: List<ScoreNote>, bpm: Double, countInBeats: Int,
-             missing: Set<String>): List<StaffGameBgmFile> {
+             missing: Set<String>, output: String, keyShift: Int): List<StaffGameBgmFile> {
         val score = ScoreParser.serialize(notes)
         val editor = prefs.edit()
         val changed = mutableListOf<StaffGameBgmFile>()
         fun write(file: StaffGameBgmFile, offset: Long, audioKey: String?, transparency: Int) {
             if (file.key in missing) return
+            val old = prefs.getString(file.key, null)?.let { JSONObject(it) }
             val record = JSONObject().apply {
+                putTrainingPosition(old, output, offset)
+                // A video may use another song as its backing. Preserve that song's own key.
+                put("trainingKey", if (file.key == bgm.file.key) keyShift else old?.optInt("trainingKey",0) ?: 0)
                 audioKey?.let { put("audioKey", it) }
-                put("score", score); put("bpm", bpm); put("offsetMs", offset)
+                put("score", score); put("bpm", bpm)
                 put("countInBeats", countInBeats)
                 put("bgaTransparency", transparency.coerceIn(0, 100))
             }.toString()
@@ -70,7 +90,7 @@ internal class StaffGameBgmStore(private val context: Context) {
     }
     fun savedKeys(): Set<String> = prefs.all.keys.toSet()
     fun removeSaved(keys: Set<String>): Set<String> = removeSavedMediaPreferences(prefs, keys)
-    fun load(file: StaffGameBgmFile): StaffGameSavedScore? {
+    fun load(file: StaffGameBgmFile, output: String): StaffGameSavedScore? {
         val raw = prefs.getString(file.key, null) ?: return null
         val value = JSONObject(raw)
         val score = value.getString("score")
@@ -79,7 +99,7 @@ internal class StaffGameBgmStore(private val context: Context) {
             ScoreParser.completeMeasures(List(score.length.coerceAtMost(ScoreParser.MAX_BEATS)) { ScoreNote("休符", null) })
         else ScoreParser.parseCompleteMeasures(score)
         val bpm = normalizeScoreBpm(value.getDouble("bpm"))
-        return StaffGameSavedScore(notes, bpm, value.getLong("offsetMs"),
+        return StaffGameSavedScore(notes, bpm, trainingPosition(value, output),
             staffGameValidCount(value.optInt("countInBeats", -1)),
             value.optInt("bgaTransparency", 50).coerceIn(0, 100),
             value.optString("audioKey", "").takeIf { file.isVideo && it.isNotEmpty() })

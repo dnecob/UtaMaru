@@ -70,7 +70,7 @@ internal class StaffGameOctaveMatch(
     private fun candidate(hz: Double, target: Double): Double {
         if (target <= 0 || !target.isFinite()) return hz
         val distance = 12 * log2(target / hz)
-        if (abs(distance) + 1e-9 < 10.0) return hz
+        if (abs(distance) + 1e-9 < 8.0) return hz
         val shifted = Math.scalb(hz, (distance / 12).roundToInt())
         return if (shifted in 30.0..2100.0) shifted else hz
     }

@@ -127,8 +127,8 @@
     <string name="ui_128">選択小節より後をすべて削除しますか？</string>
     <string name="ui_129">全削除</string>
     <string name="ui_130">楽譜全体のオクターブ移動（休符はそのまま）</string>
-    <string name="ui_131">全音符を1オクターブ下げる</string>
-    <string name="ui_132">全音符を1オクターブ上げる</string>
+    <string name="ui_131">すべての音符を\n1オクターブ下げる</string>
+    <string name="ui_132">すべての音符を\n1オクターブ上げる</string>
     <string name="ui_133">※ C1～B6の範囲を超える音符がある場合、全体の移動を取り消します。</string>
     <string name="ui_134">拍の移動（音階ボタンで入力するときに使用）</string>
     <string name="ui_135">◀ 前の位置</string>
@@ -188,7 +188,7 @@
     <string name="ui_dynamic_002">現在：+{0} dB（最大約{1}倍）</string>
     <string name="ui_dynamic_004">休符：{0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
-    <string name="ui_dynamic_006">呼出中：{0}番 {1}　※変更は保存ボタンで確定</string>
+    <string name="ui_dynamic_006">呼出中：{0}番 {1}</string>
     <string name="ui_dynamic_007">{0}を読み込みました</string>
     <string name="ui_dynamic_008">{0}番は未保存です。下の保存ボタンから登録できます</string>
     <string name="ui_dynamic_009">現在の楽譜やBPMには未保存の変更があります。{0}を読み込むと元に戻せません。</string>

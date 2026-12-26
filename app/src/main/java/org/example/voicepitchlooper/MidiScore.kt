@@ -13,7 +13,8 @@ enum class MidiPreview { A, B }
 /** Parsed SMF parts are indexed by track AND channel (format 0 also supports part selection). */
 data class MidiPart(
     val id: Int, val track: Int, val channel: Int, val name: String, val count: Int,
-    val velocityMean: Double, val velocityMedian: Double, val maxChord: Int
+    val velocityMean: Double, val originalRange: IntRange, val maxChord: Int,
+    val bands: List<IntRange> = listOf(originalRange)
 ) {
     val caption: String get() = "Ch${channel + 1}  $name  (${count}音・${maxChord}和音)"
 }
@@ -74,28 +75,60 @@ class MidiScore private constructor(
     private val ppq: Int,
     private val endTick: Long,
     private val originalMidi: ByteArray,
-    internal val partOctaves: Map<Int, Int> = emptyMap()
+    internal val partOctaves: Map<Int, Int> = emptyMap(),
+    internal val bandMoves: Map<Int, List<Int>> = emptyMap(),
+    internal val splitEnabled: Boolean = false
 ) {
-    // Always derive from the original pitches, even when reopening a saved selection.
-    private val rawNotes = if (partOctaves.isEmpty()) originalNotes else originalNotes.map { n ->
-        val shift = partOctaves[n.partId] ?: 0
+    private fun shiftFor(id: Int, key: Int): Int {
+        val moves = bandMoves[id] ?: return partOctaves[id] ?: 0
+        val index = parts[id].bands.indexOfFirst { key in it }
+        return moves.getOrNull(index) ?: 0
+    }
+
+    private val rawNotes = if (partOctaves.isEmpty() && bandMoves.isEmpty()) originalNotes else originalNotes.map { n ->
+        val shift = shiftFor(n.partId, n.pitch)
         if (shift == 0) n else n.copy(pitch = n.pitch + 12 * shift)
     }
 
-    private val pitchRanges by lazy {
-        val ranges = mutableMapOf<Int, IntRange>()
-        for (n in originalNotes) {
-            val r = ranges[n.partId]
-            if (r == null) ranges[n.partId] = n.pitch..n.pitch
-            else if (n.pitch !in r) ranges[n.partId] = minOf(r.first,n.pitch)..maxOf(r.last,n.pitch)
+    // Pack from the bottom to determine the lowest feasible ceiling, preserving order.
+    internal fun minimumCeiling(ids: Set<Int>, split: Boolean = false): Int =
+        parts.filter { it.id in ids && it.channel != 9 }.maxOfOrNull { part ->
+            var floor = 0
+            for (range in if (split) part.bands else listOf(part.originalRange)) {
+                val down = (range.first - floor) / 12
+                floor = range.last - down * 12 + 1
+            }
+            floor - 1
+        } ?: 0
+
+    internal fun lowerToCeiling(ids: Set<Int>, ceiling: Int, split: Boolean = false): MidiScore {
+        require(ceiling in minimumCeiling(ids, split)..127)
+        val updated = partOctaves.toMutableMap()
+        val moves = bandMoves.toMutableMap()
+        for (part in parts) {
+            if (part.id !in ids || part.channel == 9) continue
+            val ranges = if (split) part.bands else listOf(part.originalRange)
+            var top = ceiling
+            // Shift higher ranges first. A lower range may not cross the one above it.
+            val shifts = ranges.asReversed().map { range ->
+                val down = ((range.last - top).coerceAtLeast(0) + 11) / 12
+                top = range.first - 12 * down - 1
+                -down
+            }.asReversed()
+            updated.remove(part.id)
+            moves.remove(part.id)
+            if (shifts.any { it != shifts.first() }) moves[part.id] = shifts
+            else if (shifts.first() != 0) updated[part.id] = shifts.first()
         }
-        ranges
+        return withPartOctaves(updated, moves, split)
     }
+
+    internal fun bulkChoices(ids: Set<Int>) = octaveChoices(ids).filter { it <= 1 }
 
     internal fun octaveChoices(id: Int) = octaveChoices(setOf(id))
 
     internal fun octaveChoices(ids: Set<Int>): List<Int> {
-        val ranges = parts.filter { it.id in ids && it.channel != 9 }.mapNotNull { pitchRanges[it.id] }
+        val ranges = parts.filter { it.id in ids && it.channel != 9 }.map { it.originalRange }
         if (ranges.isEmpty()) return listOf(0)
         return (3 downTo -3).filter { shift ->
             ranges.all { it.first + shift * 12 >= 0 && it.last + shift * 12 <= 127 }
@@ -108,7 +141,7 @@ class MidiScore private constructor(
         for (part in parts) if (part.id in ids && part.channel != 9) {
             if (value == 0) updated.remove(part.id) else updated[part.id] = value
         }
-        return withPartOctaves(updated)
+        return withPartOctaves(updated, bandMoves - ids, splitEnabled)
     }
 
     internal fun restoreOctaves(saved: MidiFileSettings?): MidiScore {
@@ -118,23 +151,36 @@ class MidiScore private constructor(
         if (saved.shift != 0) for (part in parts) {
             if (part.channel == 9 || part.id !in saved.parts) continue
             val shift = (values[part.id] ?: 0) + saved.shift
-            val range = pitchRanges[part.id] ?: continue
+            val range = part.originalRange
             if (range.first + 12 * shift >= 0) values[part.id] = shift
         }
-        return withPartOctaves(values)
+        return withPartOctaves(values, saved.bandMoves, saved.splitEnabled)
     }
 
-    internal fun withPartOctaves(values: Map<Int, Int>): MidiScore {
-        if (values == partOctaves) return this
-        // Old -3 individual plus -2 global may legitimately be below -3.
+    internal fun withPartOctaves(values: Map<Int, Int>, moves: Map<Int, List<Int>> = emptyMap(),
+                                 split: Boolean = false): MidiScore {
+        if (values == partOctaves && moves == bandMoves && split == splitEnabled) return this
+        val checked = moves.filter { (id, shifts) ->
+            val part = parts.getOrNull(id) ?: return@filter false
+            var prev = -1
+            part.channel != 9 && id !in values && shifts.size == part.bands.size &&
+                shifts.size > 1 && shifts.indices.all { index ->
+                    val range = part.bands[index]
+                    val shift = shifts[index]
+                    val ok = shift in -10..0 && range.first + 12 * shift > prev
+                    prev = range.last + 12 * shift
+                    ok
+                }
+        }
+        // Automatic limits may need more than three octaves.
         val valid = parts.filter { it.channel != 9 }.mapNotNull { part ->
             val shift = values[part.id] ?: return@mapNotNull null
-            val r = pitchRanges[part.id] ?: return@mapNotNull null
-            if (shift in -5..3 && shift != 0 && r.first + 12 * shift >= 0 &&
+            val r = part.originalRange
+            if (shift in -10..3 && shift != 0 && r.first + 12 * shift >= 0 &&
                 r.last + 12 * shift <= 127) part.id to shift else null
         }.toMap()
         return MidiScore(parts, originalNotes, tempoChanges, meters, programs, ppq, endTick,
-            originalMidi, valid)
+            originalMidi, valid, checked, split)
     }
 
     private data class RawNote(val partId: Int, val pitch: Int, val start: Long, val end: Long, val velocity: Int)
@@ -744,7 +790,7 @@ class MidiScore private constructor(
                                 else byteArrayOf(status.toByte(), a.toByte(), b.toByte())
                             // Solo preview reads original MIDI events, including running status.
                             if (command == 0x80 || command == 0x90 || command == 0xa0) {
-                                val key = a + 12 * (partOctaves[partId] ?: 0)
+                                val key = a + 12 * shiftFor(partId, a)
                                 if (key !in 0..127) continue
                                 bytes[1] = key.toByte()
                             }
@@ -823,6 +869,11 @@ class MidiScore private constructor(
     }
 
     companion object {
+        internal fun keyLabel(key: Int): String {
+            require(key in 0..127)
+            return arrayOf("C","C#","D","D#","E","F","F#","G","G#","A","A#","B")[key % 12] + (key / 12 - 1)
+        }
+
         const val MIN_BOOST_DB = 1
         const val MAX_BOOST_DB = 10
         const val DEFAULT_BOOST_DB = 3
@@ -854,6 +905,22 @@ class MidiScore private constructor(
                 peak = maxOf(peak, active.size)
             }
             return peak
+        }
+
+        // Track names in older Japanese SMFs commonly use Windows-31J.
+        // Reject malformed UTF-8 before replacement characters hide the original bytes.
+        private fun decodeTrackName(bytes: ByteArray, start: Int, length: Int): String {
+            fun decode(charset: java.nio.charset.Charset): String? = try {
+                charset.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes, start, length)).toString()
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                null
+            }
+            val text = decode(Charsets.UTF_8)
+                ?: runCatching { java.nio.charset.Charset.forName("windows-31j") }.getOrNull()?.let { decode(it) }
+                ?: runCatching { java.nio.charset.Charset.forName("Shift_JIS") }.getOrNull()?.let { decode(it) }
+                ?: String(bytes, start, length, Charsets.UTF_8)
+            return text.removePrefix("\uFEFF").trimEnd('\u0000').take(48)
+                .dropLastWhile { it.isHighSurrogate() }
         }
 
         fun parse(bytes: ByteArray): MidiScore {
@@ -903,7 +970,7 @@ class MidiScore private constructor(
                             val len = rd.vlq(limit).toInt()
                             require(len >= 0 && len <= limit - rd.pos) { "MIDIメタイベントが不正です" }
                             val begin = rd.pos
-                            if (type == 0x03) names[track] = String(bytes, begin, len, Charsets.UTF_8).take(48)
+                            if (type == 0x03) names[track] = decodeTrackName(bytes, begin, len)
                             if (type == 0x51 && len == 3) {
                                 val micros = ((bytes[begin].toInt() and 255) shl 16) or
                                     ((bytes[begin + 1].toInt() and 255) shl 8) or (bytes[begin + 2].toInt() and 255)
@@ -952,11 +1019,22 @@ class MidiScore private constructor(
                 val label = names[key.first]?.ifBlank { "パート${key.first + 1}" }
                     ?: "パート${key.first + 1}"
                 // Statistics describe the original notes, before selection, HOLD or merging.
-                val velocities = list.map { it.velocity }.sorted()
-                val mean = velocities.average()
-                val median = (velocities[(velocities.size - 1) / 2] +
-                    velocities[velocities.size / 2]) / 2.0
-                parts.add(MidiPart(id, key.first, key.second, label, list.size, mean, median, maxChord(list)))
+                val mean = list.sumOf { it.velocity.toDouble() } / list.size
+                val range = list.minOf { it.pitch }..list.maxOf { it.pitch }
+                val used = BooleanArray(128)
+                for (note in list) used[note.pitch] = true
+                val bands = mutableListOf<IntRange>()
+                var first = range.first
+                var last = first
+                for (keyNumber in range) if (used[keyNumber]) {
+                    if (key.second != 9 && keyNumber - last > 12) {
+                        bands.add(first..last)
+                        first = keyNumber
+                    }
+                    last = keyNumber
+                }
+                bands.add(first..last)
+                parts.add(MidiPart(id, key.first, key.second, label, list.size, mean, range, maxChord(list), bands))
                 for (n in list) notes.add(RawNote(id, n.pitch, n.start, n.end, n.velocity))
             }
             require(parts.isNotEmpty()) { "音符が含まれていないMIDIです" }
@@ -986,4 +1064,15 @@ class MidiScore private constructor(
             error("不正なMIDI可変長数")
         }
     }
+}
+
+// Apply only at engine startup. Leave cached plans and MIDI previews untouched.
+internal fun MidiPlaybackPlan.withDrumLevel(db: Int): MidiPlaybackPlan {
+    val drums = percussion ?: return this
+    if (db == 0) return this
+    val factor = 10.0.pow(db.coerceIn(-30, 0) / 20.0)
+    fun scaled(tracks: List<MidiPercussionTrack>) = tracks.map { it.copy(gain = it.gain * factor) }
+    return MidiPlaybackPlan(notes, edges, lengthSamples, peakVoices, partCount, boostedParts, boostDb,
+        drums.copy(normalVelocityTracks = scaled(drums.normalVelocityTracks),
+            fixedVelocityTracks = scaled(drums.fixedVelocityTracks)))
 }

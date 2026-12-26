@@ -189,7 +189,7 @@
     <string name="ui_dynamic_002">目前：+{0} dB</string>
     <string name="ui_dynamic_004">休止符：{0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
-    <string name="ui_dynamic_006">目前載入：第{0}組 {1}；請點選儲存以保留變更</string>
+    <string name="ui_dynamic_006">目前載入：第{0}組 {1}</string>
     <string name="ui_dynamic_007">已載入{0}</string>
     <string name="ui_dynamic_008">第{0}組尚未儲存，可使用下方按鈕登錄。</string>
     <string name="ui_dynamic_009">樂譜或BPM仍有未儲存的變更。載入{0}將捨棄這些變更。</string>

@@ -14,7 +14,11 @@ internal data class MidiFileSettings(
     val legacyBars: Pair<Int, Int>? = null,
     val boostDb: Int = MidiScore.DEFAULT_BOOST_DB,
     val pendingInitialLoop: Boolean = false,
-    val partOctaves: Map<Int, Int> = emptyMap()
+    val partOctaves: Map<Int, Int> = emptyMap(),
+    val ceilingKey: Int = 83,
+    val bandMoves: Map<Int, List<Int>> = emptyMap(),
+    val splitEnabled: Boolean = false,
+    val drumDb: Int = 0
 ) {
     fun loopFor(source: MidiScore): MidiLoop? =
         loop ?: legacyBars?.let { source.legacyBarLoop(it.first, it.second) }
@@ -24,7 +28,9 @@ internal data class MidiFileSettings(
             ?: legacyBars?.let { "bars,${it.first},${it.second}" } ?: "off"
         // Non-numeric metadata in the boosted-parts field is ignored by older readers.
         // Preserve the five-field record and filenames containing newlines.
-        val boostField = (boosted.sorted().map { it.toString() } + "db=$boostDb" +
+        val boostField = (boosted.sorted().map { it.toString() } + "db=$boostDb" + "ceiling=$ceilingKey" + "drum=$drumDb" +
+            (if (splitEnabled) listOf("split=1") else emptyList()) +
+            bandMoves.map { (id, moves) -> "bands=$id:" + moves.joinToString(":") } +
             partOctaves.toSortedMap().map { (id, shift) -> "oct=$id:$shift" } +
             if (pendingInitialLoop) listOf("autoLoop=1") else emptyList()).joinToString(",")
         return listOf(shift.toString(), parts.sorted().joinToString(","),
@@ -44,7 +50,7 @@ internal data class MidiFileSettings(
             val hasPitched = source.parts.any { it.id in parts && it.channel != 9 }
             val loop = initialLoop(if (needsInitialLoop) null else saved, source, parts)
             return MidiFileSettings(filename, parts, boosted.intersect(parts), shift, loop,
-                boostDb = boostDb, pendingInitialLoop = needsInitialLoop && !hasPitched)
+                boostDb = boostDb, drumDb = saved?.drumDb ?: 0, pendingInitialLoop = needsInitialLoop && !hasPitched)
         }
 
         fun parseParts(value: String): Set<Int> = value.split(',').mapNotNull { it.toIntOrNull() }.toSet()
@@ -80,11 +86,23 @@ internal data class MidiFileSettings(
             MidiFileSettings(fields[4], parts, parseParts(fields[2]).intersect(parts),
                 fields[0].toInt().coerceIn(-2, 0), loop, legacy, boostDb,
                 pendingInitialLoop = "autoLoop=1" in fields[2].split(','),
+                splitEnabled = "split=1" in fields[2].split(','),
+                bandMoves = fields[2].split(',').mapNotNull { token ->
+                    if (!token.startsWith("bands=")) return@mapNotNull null
+                    val pieces = token.substringAfter('=').split(':')
+                    val id = pieces.first().toIntOrNull() ?: return@mapNotNull null
+                    val moves = pieces.drop(1).map { it.toIntOrNull() ?: return@mapNotNull null }
+                    if (id >= 0 && moves.size in 2..10 && moves.all { it in -10..0 }) id to moves else null
+                }.toMap(),
+                drumDb = fields[2].split(',').firstOrNull { it.startsWith("drum=") }
+                    ?.substringAfter('=')?.toIntOrNull()?.takeIf { it in -30..0 } ?: 0,
+                ceilingKey = fields[2].split(',').firstOrNull { it.startsWith("ceiling=") }
+                    ?.substringAfter('=')?.toIntOrNull()?.takeIf { it in 0..127 } ?: 83,
                 partOctaves = fields[2].split(',').mapNotNull { token ->
                     if (!token.startsWith("oct=")) return@mapNotNull null
                     val id = token.substringAfter('=').substringBefore(':').toIntOrNull() ?: return@mapNotNull null
                     val shift = token.substringAfter(':', "").toIntOrNull() ?: return@mapNotNull null
-                    if (id >= 0 && shift in -5..3 && shift != 0) id to shift else null
+                    if (id >= 0 && shift in -10..3 && shift != 0) id to shift else null
                 }.toMap())
         }.getOrNull()
     }

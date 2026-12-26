@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="part_range_caption">Ch%1$d  %2$s（%3$d音・%4$d和音・Vel.%5$.0f %7$s/%6$s）</string>
+  <string name="part_range_notice">同時発音数が増えるほど音階や言葉が聞き取りにくくなります。\nパート情報は音符数、最大和音数、ベロシティの平均値、最高音/最低音です。</string>
+  <string name="part_limit_action">自動変更</string>
+  <string name="part_limit_title">最高音（超えるパートだけ下げます）</string>
+  <string name="part_limit_result">上限 %1$s　変更したパート数 %2$d</string>
+  <string name="part_octave_uniform">一律指定</string>
+  <string name="part_band_option">音域の高いグループから調整\n音域の高いグループと低いグループの間に1オクターブ以上の空白が存在している、音階表示が紫になっているパートが対象</string>
+  <string name="part_band_badge">音域別</string>
+</resources>

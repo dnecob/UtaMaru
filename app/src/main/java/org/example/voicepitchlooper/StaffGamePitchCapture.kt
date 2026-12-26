@@ -184,6 +184,8 @@ internal class StaffGamePitchCapture(
     private val onVideoFrame: (Boolean) -> Unit = {},
     private val onVideoSize: (Int, Int) -> Unit = { _, _ -> },
     private val recording: TrainingRecording? = null,
+    private val useEchoCanceler: Boolean = false,
+    private val onEchoUnavailable: () -> Unit = {},
     private val onVideoFallback: () -> Unit = {}
 ) {
     companion object {
@@ -222,6 +224,7 @@ internal class StaffGamePitchCapture(
 
     @SuppressLint("MissingPermission")
     private fun capture() {
+        var echo: TrainingEcho? = null
         var mic: AudioRecord? = null
         var countTrack: AudioTrack? = null
         var bgmPlayback: StaffGameBgmPlayback? = null
@@ -238,6 +241,24 @@ internal class StaffGamePitchCapture(
                 maxOf(minimum, BLOCK * 2 * 8))
             mic = record
             check(record.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord initialization failed" }
+            val mediaStart = scoreStartSamples + 48L * (if (bgm?.audioFile != null)
+                bgm.audioStartMs else bgm?.offsetMs ?: 0L)
+            if (useEchoCanceler && bgm != null) {
+                val filter = TrainingEcho()
+                echo = filter
+                val source = bgm.audioFile ?: bgm.file
+                Thread({
+                    try {
+                        Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT)
+                        TrainingReference.stream(context, source, filter)
+                    } catch (e: Exception) {
+                        if (!filter.stopped && running) {
+                            filter.stopped = true
+                            onEchoUnavailable()
+                        }
+                    }
+                }, "TrainingReference").start()
+            }
             val detector = PitchDetector(downsampleFactor = 2, minHz = 30.0, maxHz = 2100.0,
                 analysisRate = 24_000.0, minRms = staffGameMinRms(noiseThresholdPercent), yinThreshold = 0.20,
                 yinFallbackThreshold = 0.30, analysisWindowSize = WINDOW, octaveCorrection = true, gameOctaveGuard = true)
@@ -331,22 +352,41 @@ internal class StaffGamePitchCapture(
             // from its head during the pre-roll and keep feeding the detector,
             // but do not judge pitch until the score's zero boundary.
             val match = StaffGameOctaveMatch(timing, scoreTargets, onPitch)
+            val release = TrainingRelease(staffGameMinRms(noiseThresholdPercent))
             val attacks = StaffGameAttackFilter(match::accept)
             var samples = countSamples
             var nextPitch = if (samples < scoreStartSamples) scoreStartSamples else
                 (samples / HOP + 1L) * HOP
             var previousPitch = scoreStartSamples
             clock = Clock(samples, System.nanoTime())
+            // Keep the playback clock on raw input. Feed scoring and recording
+            // with original frame positions, draining the overlap buffer at EOF.
+            var input = samples
+            var skip = if (echo == null) 0 else TrainingEcho.DELAY
             while (running && samples < endSamples) {
-                bgmPlayback?.advance((samples - scoreStartSamples).toDouble() / RATE)
-                val amount = record.read(pcm, 0, minOf(BLOCK.toLong(), endSamples - samples).toInt(), AudioRecord.READ_NON_BLOCKING)
+                val draining = input >= endSamples
+                val raw = if (draining) {
+                    val size = minOf(BLOCK.toLong(), endSamples - samples + skip).toInt()
+                    pcm.fill(0, 0, size)
+                    size
+                } else {
+                    bgmPlayback?.advance((input - scoreStartSamples).toDouble() / RATE)
+                    record.read(pcm, 0, minOf(BLOCK.toLong(), endSamples - input).toInt(), AudioRecord.READ_NON_BLOCKING)
+                }
                 if (!running) break
-                check(amount >= 0) { "AudioRecord read: $amount" }
-                if (amount == 0) {
-                    // Poll without blocking indefinitely on a stalled microphone.
+                check(raw >= 0) { "AudioRecord read: $raw" }
+                if (raw == 0) {
                     Thread.sleep(4L)
                     continue
                 }
+                echo?.process(pcm, raw, input - mediaStart)
+                input += raw
+                clock = Clock(minOf(input, endSamples), System.nanoTime())
+                val drop = minOf(raw, skip)
+                skip -= drop
+                val amount = raw - drop
+                if (amount == 0) continue
+                if (drop > 0) pcm.copyInto(pcm, 0, drop, raw)
                 var offset = 0
                 while (offset < amount && running) {
                     val boundary = minOf(nextPitch, endSamples)
@@ -354,7 +394,10 @@ internal class StaffGamePitchCapture(
                     // nextPitch splits the pre-roll at slot zero. Reads end at endSamples.
                     if (samples >= scoreStartSamples) recording?.append(pcm, offset, take)
                     detector.push(pcm, take, offset)
-                    if (samples >= scoreStartSamples) match.write(pcm, offset, take, samples)
+                    if (samples >= scoreStartSamples) {
+                        release.push(pcm, offset, take)
+                        match.write(pcm, offset, take, samples)
+                    }
                     offset += take
                     samples += take
                     if (samples == boundary) {
@@ -363,7 +406,7 @@ internal class StaffGamePitchCapture(
                                 val from = previousPitch.toDouble() / RATE
                                 val to = samples.toDouble() / RATE
                                 val scored = staffGameFullyScored(timing, scoreTargets, from, to)
-                                val hz = detector.detectForPlay()
+                                val hz = detector.detectForPlay().takeUnless { release.released }
                                 if (running) attacks.push(from, to, hz, scored)
                             }
                         }
@@ -372,13 +415,13 @@ internal class StaffGamePitchCapture(
                         nextPitch = (samples / HOP + 1L) * HOP
                     }
                 }
-                clock = Clock(samples, System.nanoTime())
             }
             if (running) attacks.finish()
         } catch (e: Exception) {
             if (running) error = e.message ?: e.javaClass.simpleName
         } finally {
             running = false
+            echo?.stopped = true
             recording?.finish()
             preparedVideo?.discard()
             bgmPlayback?.close()
@@ -386,6 +429,7 @@ internal class StaffGamePitchCapture(
             try { countTrack?.stop() } catch (_: Exception) {}
             try { countTrack?.release() } catch (_: Exception) {}
             try { mic?.stop() } catch (_: Exception) {}
+
             try { mic?.release() } catch (_: Exception) {}
             onDone(error)
         }

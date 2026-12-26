@@ -1,0 +1,11 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+  <string name="part_range_caption">Ch%1$d  %2$s (%3$d notes · %4$d simultaneous · Vel.%5$.0f %7$s/%6$s)</string>
+  <string name="part_range_notice">The more notes sound at once, the harder it becomes to distinguish pitches and words.\nPart information shows the note count, maximum simultaneous notes, average velocity, and highest/lowest notes.</string>
+  <string name="part_limit_action">Apply automatically</string>
+  <string name="part_limit_title">Highest note (only higher parts are lowered)</string>
+  <string name="part_limit_result">Limit %1$s · Parts changed: %2$d</string>
+  <string name="part_octave_uniform">Set all selected parts</string>
+  <string name="part_band_option">Adjust ranges separately across gaps of 12 unused semitones or more (purple ranges)</string>
+  <string name="part_band_badge">Split</string>
+</resources>

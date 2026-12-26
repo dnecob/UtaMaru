@@ -189,7 +189,7 @@
     <string name="ui_dynamic_002">Current: +{0} dB</string>
     <string name="ui_dynamic_004">Rest: {0} ▼</string>
     <string name="ui_dynamic_005">{0}  {1}\n{2}</string>
-    <string name="ui_dynamic_006">Loaded preset {0}: {1} — tap Save to keep changes</string>
+    <string name="ui_dynamic_006">Loaded preset {0}: {1}</string>
     <string name="ui_dynamic_007">Loaded {0}</string>
     <string name="ui_dynamic_008">Preset {0} is empty. Use the Save button below.</string>
     <string name="ui_dynamic_009">There are unsaved score/BPM changes. Loading {0} will discard them.</string>
